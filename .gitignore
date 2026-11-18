@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.vscode/
+.idea/
+.DS_Store
+.env
+.env.*
+!*.env.example
+*.pem
+*.key
+*secret*
+*.bak
+config.json
+media-dock-linux.zip
+SHA256SUMS
+package/

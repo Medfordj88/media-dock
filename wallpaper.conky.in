@@ -1,0 +1,28 @@
+-- Transparent Xorg wallpaper widget, matching the user's earlier Conky clock.
+conky.config = {
+    alignment = 'top_right',
+    gap_x = 48,
+    gap_y = 90,
+    minimum_width = 315,
+    maximum_width = 380,
+    update_interval = 1.0,
+    own_window = true,
+    own_window_type = 'desktop',
+    own_window_transparent = true,
+    own_window_argb_visual = true,
+    own_window_argb_value = 0,
+    own_window_hints = 'undecorated,below,sticky,skip_taskbar,skip_pager',
+    double_buffer = true,
+    use_xft = true,
+    font = 'Sans:size=10',
+    default_color = 'E7EAF3',
+    draw_shades = true,
+    default_shade_color = '142039',
+    draw_outline = false,
+    draw_borders = false,
+    uppercase = false,
+    no_buffers = true,
+};
+conky.text = [[
+${execpi 15 /usr/bin/python3 __INSTALL_DIR__/wallpaper_widget.py --render}
+]];
