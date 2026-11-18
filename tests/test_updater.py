@@ -19,7 +19,7 @@ class ReleaseTests(unittest.TestCase):
                             "browser_download_url": "https://github.com/Medfordj88/media-dock/releases/download/" + tag + "/media-dock-linux.zip"}]}
 
     def test_semver_comparison(self):
-        self.assertTrue(updater.inspect_release(self.release("v0.4.2"))["available"])
+        self.assertTrue(updater.inspect_release(self.release("v0.4.3"))["available"])
         self.assertFalse(updater.inspect_release(self.release("v0.3.9"))["available"])
         self.assertFalse(updater.inspect_release(self.release("v0.4.1"))["available"])
 

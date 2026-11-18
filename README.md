@@ -110,32 +110,31 @@ The current launcher and Conky processes should be restarted after an upgrade.
 No Docker containers are changed. The updater will not install missing system
 packages during an upgrade; use `bash install.sh` if new dependencies are needed.
 
-### GitHub releases and OTA updates
+### Publishing your GitHub repository
 
-The private source repository is `Medfordj88/media-dock`. The first published
-release is `v0.4.1`.
-
-The `.github/workflows/release.yml` workflow runs tests on every push to
-`main`. If the version in `version.py` does not yet have a release, it
-packages the Linux application, creates the matching `vX.Y.Z` tag/release,
-and uploads `media-dock-linux.zip` plus `SHA256SUMS`. Existing releases are
-not replaced. For the next release, change `VERSION`, commit, and push to
-`main`.
-
-**Private repository:** Media Dock requires a locally authenticated GitHub
-CLI to check and download releases. Run `sudo apt install gh` and then
-`gh auth login` once on each Linux computer using the app. The updater uses
-`gh api` and `gh release download` without storing credentials in app files.
-
-Use the **Check updates** button in Media Dock or run:
+The GitHub connector currently can't create a new repository. To do the initial
+publish on a computer with `git` and `gh` installed:
 
 ```bash
-python3 ~/.local/share/media-dock/updater.py --check
-python3 ~/.local/share/media-dock/updater.py --install
+sudo apt install git gh
+# From the extracted media-dock folder:
+gh auth login
+bash publish.sh                # creates a private repo, commits and pushes a tag
+# or explicitly: bash publish.sh --public
 ```
 
-Local `~/.config/media-dock/config.json`, VPN credentials, and Docker settings
-are not committed to GitHub or included in release archives.
+The script uses the authenticated GitHub account `Medfordj88`, creates the
+`media-dock` repository if it doesn't exist, pushes the source to `main`, and
+pushes a `vX.Y.Z` tag. GitHub Actions runs tests and attaches a packaged ZIP to
+the release. For later versions, edit `version.py`, commit, and push a matching
+new tag. Do not replace an existing tagged release in place.
+
+**Private repository:** GitHub Releases require authentication. Keep GitHub CLI
+signed in on this computer with `gh auth login`; the updater uses `gh api` and
+`gh release download` without storing a GitHub personal access token.
+**Public repository:** public GitHub Releases can be checked without `gh`.
+Only code is included. Local `~/.config/media-dock/config.json`, VPN credentials
+and Docker settings are never included in the repository or release archive.
 
 ## v0.4.1 accessibility and layout fix
 
@@ -144,3 +143,27 @@ moves primary actions into a high-contrast, wrapping toolbar, and displays all m
 services in a compact responsive grid. Group labels remain visible on each tile.
 The header is deliberately reserved for the app title and small icon actions.
 Existing configuration and update behavior are unchanged.
+
+## v0.4.2 — Drives & folders at the bottom of Media Dock
+
+Below the media service tiles, the main dashboard now shows **Drives & folders**.
+It lists **Home**, **Downloads** (if present), **File system**, mounted storage
+volumes (internal, USB, NTFS, exFAT, Linux filesystems), and mounted network
+shares such as SMB/NFS. Locations accessible through the desktop's GVFS FUSE
+mount directory are detected where available. Mounts are rescanned on startup,
+on demand via **Refresh drives**, and periodically. These tiles open the folder
+in your normal file manager with **Open ↗**.
+
+Use **+ Pin folder** to browse to any mounted directory (for example `/mnt/media`,
+`/srv/media`, or a media library beneath your home directory), give it a friendly
+label, and keep it in the bottom section. Pins are saved in your existing
+`~/.config/media-dock/config.json` file under `folder_shortcuts`; if a pinned
+mount disappears, the shortcut stays listed as **Unavailable**, with Open disabled
+until the directory exists again. Unpinning a shortcut never deletes the folder.
+
+The app never mounts/unmounts drives or changes file permissions. Unmounted
+volumes and network locations not accessible to the current account cannot be
+opened until they are mounted in Linux Files or configured as a mount.
+
+The drive list belongs only to the main Media Dock dashboard, not the Conky
+wallpaper panel. The wallpaper remains dedicated to monitoring status.

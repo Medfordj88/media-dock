@@ -30,7 +30,7 @@ MAX_ARCHIVE = 8 * 1024 * 1024
 MAX_UNPACKED = 22 * 1024 * 1024
 ALLOWED = {
     "install.sh", "uninstall.sh", "update.py", "updater.py", "version.py",
-    "config.py", "media_dock.py", "widget.py", "wallpaper_widget.py",
+    "config.py", "drive_shortcuts.py", "media_dock.py", "widget.py", "wallpaper_widget.py",
     "stack_health.py", "flow_chart.py", "wallpaper.conky.in",
     "assets/media-dock.svg", "README.md",
 }

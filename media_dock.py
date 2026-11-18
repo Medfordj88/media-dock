@@ -26,6 +26,8 @@ except (ImportError, ValueError) as exc:
         f"Details: {exc}"
     )
 
+from drive_shortcuts import combine_shortcuts, discover_volumes, validate_folder_path
+
 from config import (
     ACCENTS, APP_NAME, CONFIG_FILE, GROUPS, load_config, resolve_url,
     save_config, validate_server_host, validate_service_url, default_config,
@@ -86,6 +88,19 @@ button.edit-button:hover { color: #fff; background: #405775; }
 .form-help { color: #becce0; font-size: 13px; }
 .error-text { color: #ffa8a8; font-size: 12px; }
 .empty-note { color: #d0dbee; font-size: 14px; }
+.drive-area { padding-top: 17px; border-top: 1px solid #53637b; }
+.drive-name { color: #ffffff; font-size: 15px; font-weight: 700; }
+.drive-path { color: #bfcee4; font-size: 12px; }
+.drive-help { color: #b9c8e0; font-size: 12px; }
+.drive-online { color: #86efbe; font-size: 12px; }
+.drive-offline { color: #ffb6b6; font-size: 12px; }
+.drive-card { background: #202d40; padding: 11px; border: 1px solid #4d6481; border-radius: 11px; }
+button.drive-open { background: #385a84; border: 1px solid #6584aa; border-radius: 9px; color: #fff; min-height: 35px; min-width: 70px; }
+button.drive-open label { color: #fff; }
+button.drive-open:hover { background: #547aa5; }
+button.drive-add { background: #2d4567; color: #fff; border: 1px solid #7895b4; min-height: 39px; border-radius: 10px; }
+button.drive-add label { color: #fff; }
+
 """
 
 
@@ -127,6 +142,11 @@ class MediaDock:
         self.statuses = {}
         self.update_button = None
         self.update_check_active = False
+        self.drive_volumes = []
+        self.drive_cards = None
+        self.drives_refresh_button = None
+        self.drives_refresh_active = False
+        self.drives_last_checked = 0
 
     def run(self, argv):
         return self.app.run(argv)
@@ -248,6 +268,7 @@ class MediaDock:
 
         self.render_services()
         self.refresh_statuses()
+        self.refresh_drives()
         GLib.timeout_add_seconds(60, self.periodic_refresh)
         self.window.present()
         GLib.timeout_add_seconds(3, self.auto_check_updates)
@@ -386,6 +407,8 @@ class MediaDock:
         if self.window is None:
             return False
         self.refresh_statuses()
+        if time.time() - self.drives_last_checked > 110:
+            self.refresh_drives()
         return True
 
     def service_url(self, service):
@@ -418,7 +441,227 @@ class MediaDock:
             for service in services:
                 grid.append(self.make_card(service))
             self.groups_box.append(grid)
+        self.render_drive_section()
         self.update_summary()
+
+    def render_drive_section(self):
+        """Always placed after the service tiles inside the main scroll area."""
+        section = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        section.add_css_class("drive-area")
+        section.set_margin_top(18)
+
+        top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        headings = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        headings.set_hexpand(True)
+        headings.append(label("Drives & folders", "section-title"))
+        hint = label(
+            "Mounted drives and network shares appear automatically. Pin your favorite folders below.",
+            "drive-help"
+        )
+        hint.set_wrap(True)
+        hint.set_max_width_chars(65)
+        headings.append(hint)
+        top.append(headings)
+        section.append(top)
+
+        controls = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        pin = Gtk.Button(label="+ Pin folder")
+        pin.add_css_class("drive-add")
+        pin.connect("clicked", lambda _: self.pin_folder())
+        controls.append(pin)
+        refresh = Gtk.Button(label="Refresh drives")
+        refresh.add_css_class("drive-add")
+        refresh.set_sensitive(not self.drives_refresh_active)
+        refresh.connect("clicked", lambda _: self.refresh_drives())
+        self.drives_refresh_button = refresh
+        controls.append(refresh)
+        section.append(controls)
+
+        grid = Gtk.FlowBox()
+        grid.set_selection_mode(Gtk.SelectionMode.NONE)
+        grid.set_homogeneous(True)
+        grid.set_column_spacing(11)
+        grid.set_row_spacing(11)
+        grid.set_min_children_per_line(1)
+        grid.set_max_children_per_line(4)
+        self.drive_cards = grid
+        section.append(grid)
+        self.groups_box.append(section)
+        self.populate_drive_cards()
+
+    def populate_drive_cards(self):
+        grid = self.drive_cards
+        if grid is None:
+            return
+        while child := grid.get_first_child():
+            grid.remove(child)
+        pinned = self.config.get("folder_shortcuts", [])
+        places = combine_shortcuts(pinned, self.drive_volumes)
+        for item in places:
+            grid.append(self.make_drive_card(item))
+
+    def make_drive_card(self, item):
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=7)
+        card.add_css_class("drive-card")
+        card.set_size_request(207, 100)
+        title_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        icon = {
+            "drive": "drive-harddisk-symbolic", "network": "network-server-symbolic",
+            "folder": "folder-symbolic", "home": "user-home-symbolic",
+        }.get(item["kind"], "folder-symbolic")
+        icon_widget = Gtk.Image.new_from_icon_name(icon)
+        icon_widget.set_pixel_size(23)
+        title_row.append(icon_widget)
+        name = label(item["name"], "drive-name")
+        name.set_hexpand(True)
+        name.set_ellipsize(Pango.EllipsizeMode.END)
+        name.set_tooltip_text(item["name"])
+        title_row.append(name)
+        card.append(title_row)
+        path_label = label(item["path"], "drive-path")
+        path_label.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
+        path_label.set_tooltip_text(item["path"])
+        card.append(path_label)
+        footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=7)
+        available = bool(item.get("available", False))
+        footer.append(label("● Mounted" if available else "● Unavailable",
+                            "drive-online" if available else "drive-offline"))
+        spacer = Gtk.Box()
+        spacer.set_hexpand(True)
+        footer.append(spacer)
+        if item.get("pinned"):
+            remove = Gtk.Button.new_from_icon_name("list-remove-symbolic")
+            remove.add_css_class("edit-button")
+            remove.set_tooltip_text("Unpin folder (does not delete any files)")
+            remove.connect("clicked", lambda _, p=item["path"]: self.unpin_folder(p))
+            footer.append(remove)
+        opener = Gtk.Button(label="Open ↗")
+        opener.add_css_class("drive-open")
+        opener.set_sensitive(available)
+        opener.set_tooltip_text("Open this location in Files" if available else "This location is not mounted")
+        opener.connect("clicked", lambda _, path=item["path"]: self.open_folder(path))
+        footer.append(opener)
+        card.append(footer)
+        return card
+
+    def refresh_drives(self):
+        if self.drives_refresh_active:
+            return
+        self.drives_refresh_active = True
+        if self.drives_refresh_button:
+            self.drives_refresh_button.set_sensitive(False)
+        try:
+            future = self.executor.submit(discover_volumes)
+        except RuntimeError:
+            self.drives_refresh_active = False
+            return
+        future.add_done_callback(lambda f: GLib.idle_add(self.drives_done, f))
+
+    def drives_done(self, future):
+        self.drives_refresh_active = False
+        self.drives_last_checked = time.time()
+        if self.drives_refresh_button:
+            self.drives_refresh_button.set_sensitive(True)
+        try:
+            self.drive_volumes = future.result()
+        except Exception as exc:
+            print(f"Media Dock drive discovery failed: {exc}", file=sys.stderr)
+        if self.window is not None:
+            self.populate_drive_cards()
+        return False
+
+    def open_folder(self, path: str):
+        folder = Path(path)
+        if not folder.is_dir():
+            self.show_update_message("Drive not available", f"Mount the drive or reconnect the share before opening:\n{path}")
+            return
+        try:
+            Gio.AppInfo.launch_default_for_uri(folder.as_uri(), None)
+        except (GLib.Error, ValueError) as exc:
+            self.show_update_message("Could not open Files", str(exc))
+
+    def unpin_folder(self, path: str):
+        changed = copy.deepcopy(self.config)
+        changed["folder_shortcuts"] = [
+            item for item in changed.get("folder_shortcuts", [])
+            if item.get("path") != path
+        ]
+        try:
+            save_config(changed)
+        except OSError as exc:
+            self.show_update_message("Could not unpin folder", str(exc))
+            return
+        self.config = changed
+        self.populate_drive_cards()
+
+    def pin_folder(self):
+        dialog, content = self.create_dialog(
+            "Pin a folder or mounted drive",
+            "Pick a folder to show at the bottom of Media Dock. This creates a shortcut only; nothing is moved or mounted.",
+            490,
+        )
+        name = self.add_field(content, "Display name", "", "e.g. Media library")
+        path = self.add_field(content, "Folder path", "", "/mnt/media")
+        browse = Gtk.Button(label="Browse folders…")
+        browse.set_halign(Gtk.Align.START)
+        content.append(browse)
+
+        def browse_folder(_):
+            chooser = Gtk.FileChooserNative.new(
+                "Choose folder", dialog, Gtk.FileChooserAction.SELECT_FOLDER,
+                "Select", "Cancel",
+            )
+
+            def selected(native, response):
+                if response == Gtk.ResponseType.ACCEPT:
+                    selected_file = native.get_file()
+                    if selected_file and selected_file.get_path():
+                        path.set_text(selected_file.get_path())
+                native.destroy()
+
+            chooser.connect("response", selected)
+            chooser.show()
+
+        browse.connect("clicked", browse_folder)
+        error = label("", "error-text")
+        error.set_wrap(True)
+        error.set_visible(False)
+        content.append(error)
+        buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        buttons.set_halign(Gtk.Align.END)
+        cancel = Gtk.Button(label="Cancel")
+        cancel.connect("clicked", lambda _: dialog.close())
+        buttons.append(cancel)
+        save = Gtk.Button(label="Pin folder")
+        save.add_css_class("suggested-action")
+        buttons.append(save)
+        content.append(buttons)
+
+        def do_pin(_):
+            try:
+                location = validate_folder_path(path.get_text())
+                title = name.get_text().strip() or Path(location).name or "Folder"
+                if len(title) > 64:
+                    raise ValueError("Please use a display name under 65 characters.")
+                changed = copy.deepcopy(self.config)
+                pins = changed.setdefault("folder_shortcuts", [])
+                for item in pins:
+                    if item.get("path") == location:
+                        item["name"] = title
+                        break
+                else:
+                    pins.append({"id": uuid.uuid4().hex, "name": title, "path": location})
+                save_config(changed)
+            except (ValueError, OSError) as exc:
+                error.set_text(str(exc))
+                error.set_visible(True)
+                return
+            self.config = changed
+            self.populate_drive_cards()
+            dialog.close()
+
+        save.connect("clicked", do_pin)
+        dialog.present()
 
     def make_card(self, service):
         sid = service["id"]
