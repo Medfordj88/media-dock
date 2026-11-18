@@ -26,6 +26,7 @@ class DriveShortcutsTests(unittest.TestCase):
             ('/media/john/Movies', 'ext4', True),
             ('/mnt/music', 'ntfs3', True), ('/srv/plex', 'btrfs', True),
             ('/home/john/Archive', 'xfs', True), ('/mnt/nas', 'cifs', True),
+            ('/run/user/1000/gvfs', 'fuse.gvfsd-fuse', False),
             ('/tmp/overlay', 'overlay', False),
         ]
         for path, fstype, expected in cases:
@@ -47,7 +48,14 @@ class DriveShortcutsTests(unittest.TestCase):
             self.assertTrue(target[0]['pinned'])
             backup = next(x for x in items if x['name'] == 'Offsite Backup')
             self.assertFalse(backup['available'])
-            self.assertEqual([x['name'] for x in items[:3]], ['Home', 'Downloads', 'File system'])
+            self.assertEqual([x["name"] for x in items], ["Music Library", "Offsite Backup"])
+            self.assertFalse(any(x["path"] in (str(home), str(home / "Downloads"), "/") for x in items))
+
+    def test_plex_mount_names_and_generic_labels(self):
+        self.assertEqual(ds.preferred_volume_name("/mnt/plexmedia", "New Volume"), "Plex Media 1")
+        self.assertEqual(ds.preferred_volume_name("/mnt/plexmedia2", "plexmedia2"), "Plex Media 2")
+        self.assertEqual(ds.preferred_volume_name("/mnt/other", "New Volume"), "other")
+        self.assertEqual(ds.preferred_volume_name("/mnt/Archive", "Backup Disk"), "Backup Disk")
 
     def test_validates_paths(self):
         with tempfile.TemporaryDirectory() as td:

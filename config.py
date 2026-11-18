@@ -157,11 +157,9 @@ def is_user_volume(mount: dict, home: Path) -> bool:
         return False
     if any(path == prefix or path.startswith(prefix + "/") for prefix in _SKIP_PREFIXES):
         return False
-    # Inside /run, only removable-drive and GVFS locations belong here.
-    if path.startswith("/run/") and not (
-        path.startswith("/run/media/") or
-        re.match(r"^/run/user/\d+/gvfs(?:/|$)", path)
-    ):
+    # GVFS itself is a virtual mount root, not a physical drive.
+    # Its actual remote shares are enumerated as child folders separately.
+    if path.startswith("/run/") and not path.startswith("/run/media/"):
         return False
     # Separate actual block/network mounts can be anywhere, including /srv,
     # /tank, /data or a subdirectory of the user's home.
@@ -196,6 +194,15 @@ def volume_labels() -> dict[str, str]:
     return result
 
 
+def preferred_volume_name(path: str, disk_label: str | None = None) -> str:
+    """Use recognizable mount names rather than generic filesystem labels."""
+    overrides = {"/mnt/plexmedia": "Plex Media 1", "/mnt/plexmedia2": "Plex Media 2"}
+    label = disk_label.strip() if isinstance(disk_label, str) else ""
+    if label.casefold() in {"new volume", "untitled", "untitled volume", "local disk"}:
+        label = ""
+    return overrides.get(path) or label or Path(path).name or path
+
+
 def mounted_volumes(mountinfo: str, home: Path, labels: dict[str, str] | None = None) -> list[dict]:
     labels = labels or {}
     volumes = []
@@ -209,7 +216,7 @@ def mounted_volumes(mountinfo: str, home: Path, labels: dict[str, str] | None = 
         seen.add(path)
         fs = mount["fstype"]
         is_network = fs in {"cifs", "smb3", "nfs", "nfs4"} or fs.startswith("fuse.") and fs not in {"fuseblk", "fuse.mergerfs"}
-        name = labels.get(path) or Path(path).name or path
+        name = preferred_volume_name(path, labels.get(path))
         volumes.append({"name": name, "path": path, "kind": "network" if is_network else "drive", "available": True})
     # GVFS mounts appear as directories *beneath* the FUSE mount point.
     # Reading them is best-effort: they might not exist on some Linux desktops.
@@ -246,18 +253,10 @@ def validate_folder_path(value: str, *, require_exists: bool = True) -> str:
 
 
 def combine_shortcuts(pinned: list[dict], volumes: list[dict], home: Path | None = None) -> list[dict]:
-    """Combine standard places, live mounts and pins, deduplicated by path."""
-    home = home or Path.home()
-    defaults = [
-        {"name": "Home", "path": str(home), "kind": "home", "available": home.is_dir()},
-        {"name": "File system", "path": "/", "kind": "drive", "available": True},
-    ]
-    downloads = home / "Downloads"
-    if downloads.is_dir():
-        defaults.insert(1, {"name": "Downloads", "path": str(downloads), "kind": "folder", "available": True})
+    """Show actual mounted drives and explicitly pinned folders, deduplicated."""
     results = []
     by_path = {}
-    for item in defaults + volumes:
+    for item in volumes:
         path = os.path.normpath(item["path"])
         if path not in by_path:
             by_path[path] = len(results)

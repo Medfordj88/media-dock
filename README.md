@@ -176,3 +176,11 @@ The v0.4.3 release places mounted-drive helpers in the existing `config.py`
 module and the release ZIP uses only the old manifest. The drives section
 remains at the bottom of the dashboard. The release job rejects unexpected
 archive entries to prevent future incompatible OTA packages.
+
+## v0.4.4 storage shortcuts cleanup
+
+The dashboard shows only detected mounted drives, network shares, and explicit
+pins. Generic Home, Downloads, File System, and the GVFS mount root no longer
+appear automatically; those locations can still be pinned if wanted.
+Known mounts `/mnt/plexmedia` and `/mnt/plexmedia2` display as Plex Media 1
+and Plex Media 2, overriding generic disk names such as New Volume.
