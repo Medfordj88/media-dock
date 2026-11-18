@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import drive_shortcuts as ds
+import config as ds
 
 
 class DriveShortcutsTests(unittest.TestCase):

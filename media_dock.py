@@ -26,7 +26,7 @@ except (ImportError, ValueError) as exc:
         f"Details: {exc}"
     )
 
-from drive_shortcuts import combine_shortcuts, discover_volumes, validate_folder_path
+from config import combine_shortcuts, discover_volumes, validate_folder_path
 
 from config import (
     ACCENTS, APP_NAME, CONFIG_FILE, GROUPS, load_config, resolve_url,

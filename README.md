@@ -167,3 +167,12 @@ opened until they are mounted in Linux Files or configured as a mount.
 
 The drive list belongs only to the main Media Dock dashboard, not the Conky
 wallpaper panel. The wallpaper remains dedicated to monitoring status.
+
+## v0.4.3 legacy updater compatibility
+
+Media Dock v0.4.1 used a strict, verified update archive allowlist. v0.4.2
+introduced `drive_shortcuts.py` and the older updater correctly rejected it.
+The v0.4.3 release places mounted-drive helpers in the existing `config.py`
+module and the release ZIP uses only the old manifest. The drives section
+remains at the bottom of the dashboard. The release job rejects unexpected
+archive entries to prevent future incompatible OTA packages.
