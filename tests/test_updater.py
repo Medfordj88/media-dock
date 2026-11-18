@@ -19,10 +19,10 @@ class ReleaseTests(unittest.TestCase):
                             "browser_download_url": "https://github.com/Medfordj88/media-dock/releases/download/" + tag + "/media-dock-linux.zip"}]}
 
     def test_semver_comparison(self):
-        self.assertTrue(updater.inspect_release(self.release("v0.4.4"))["available"])
+        self.assertTrue(updater.inspect_release(self.release("v99.0.0"))["available"])
         self.assertFalse(updater.inspect_release(self.release("v0.3.9"))["available"])
         self.assertFalse(updater.inspect_release(self.release("v0.4.1"))["available"])
-        self.assertFalse(updater.inspect_release(self.release("v0.4.3"))["available"])
+        self.assertFalse(updater.inspect_release(self.release("v" + updater.VERSION))["available"])
 
     def test_rejects_prereleases_missing_digest_and_bad_versions(self):
         for bad in ("v2.0.0-rc1", "not-a-version", "v2.0"):
