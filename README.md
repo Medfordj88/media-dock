@@ -110,31 +110,32 @@ The current launcher and Conky processes should be restarted after an upgrade.
 No Docker containers are changed. The updater will not install missing system
 packages during an upgrade; use `bash install.sh` if new dependencies are needed.
 
-### Publishing your GitHub repository
+### GitHub releases and OTA updates
 
-The GitHub connector currently can't create a new repository. To do the initial
-publish on a computer with `git` and `gh` installed:
+The private source repository is `Medfordj88/media-dock`. The first published
+release is `v0.4.1`.
+
+The `.github/workflows/release.yml` workflow runs tests on every push to
+`main`. If the version in `version.py` does not yet have a release, it
+packages the Linux application, creates the matching `vX.Y.Z` tag/release,
+and uploads `media-dock-linux.zip` plus `SHA256SUMS`. Existing releases are
+not replaced. For the next release, change `VERSION`, commit, and push to
+`main`.
+
+**Private repository:** Media Dock requires a locally authenticated GitHub
+CLI to check and download releases. Run `sudo apt install gh` and then
+`gh auth login` once on each Linux computer using the app. The updater uses
+`gh api` and `gh release download` without storing credentials in app files.
+
+Use the **Check updates** button in Media Dock or run:
 
 ```bash
-sudo apt install git gh
-# From the extracted media-dock folder:
-gh auth login
-bash publish.sh                # creates a private repo, commits and pushes a tag
-# or explicitly: bash publish.sh --public
+python3 ~/.local/share/media-dock/updater.py --check
+python3 ~/.local/share/media-dock/updater.py --install
 ```
 
-The script uses the authenticated GitHub account `Medfordj88`, creates the
-`media-dock` repository if it doesn't exist, pushes the source to `main`, and
-pushes a `vX.Y.Z` tag. GitHub Actions runs tests and attaches a packaged ZIP to
-the release. For later versions, edit `version.py`, commit, and push a matching
-new tag. Do not replace an existing tagged release in place.
-
-**Private repository:** GitHub Releases require authentication. Keep GitHub CLI
-signed in on this computer with `gh auth login`; the updater uses `gh api` and
-`gh release download` without storing a GitHub personal access token.
-**Public repository:** public GitHub Releases can be checked without `gh`.
-Only code is included. Local `~/.config/media-dock/config.json`, VPN credentials
-and Docker settings are never included in the repository or release archive.
+Local `~/.config/media-dock/config.json`, VPN credentials, and Docker settings
+are not committed to GitHub or included in release archives.
 
 ## v0.4.1 accessibility and layout fix
 
