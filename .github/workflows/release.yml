@@ -35,7 +35,7 @@ jobs:
           TAG="v$(python3 -c 'from version import VERSION; print(VERSION)')"
           echo "Preparing $TAG"
           mkdir -p package/media-dock/assets
-          cp install.sh uninstall.sh updater.py version.py config.py media_dock.py widget.py wallpaper_widget.py stack_health.py flow_chart.py wallpaper.conky.in README.md package/media-dock/
+          cp install.sh uninstall.sh updater.py version.py config.py drive_shortcuts.py media_dock.py widget.py wallpaper_widget.py stack_health.py flow_chart.py wallpaper.conky.in README.md package/media-dock/
           cp assets/media-dock.svg package/media-dock/assets/
           (cd package && zip -qr ../media-dock-linux.zip media-dock)
           sha256sum media-dock-linux.zip > SHA256SUMS
