@@ -3,7 +3,6 @@ name: Test and publish Linux release
 on:
   push:
     branches: [main]
-    tags: ['v*']
   workflow_dispatch:
 
 permissions:
@@ -22,28 +21,35 @@ jobs:
         run: bash -n install.sh uninstall.sh publish.sh
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
     needs: test
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
-      - name: Verify tag and package release
+      - name: Package Linux release
         shell: bash
         run: |
           set -euo pipefail
-          TAG="${GITHUB_REF_NAME}"
-          EXPECTED="$(python3 -c 'from version import VERSION; print("v" + VERSION)')"
-          test "$TAG" = "$EXPECTED" || { echo "Tag $TAG doesn't match version.py ($EXPECTED)" >&2; exit 1; }
+          TAG="v$(python3 -c 'from version import VERSION; print(VERSION)')"
+          echo "Preparing $TAG"
           mkdir -p package/media-dock/assets
           cp install.sh uninstall.sh updater.py version.py config.py media_dock.py widget.py wallpaper_widget.py stack_health.py flow_chart.py wallpaper.conky.in README.md package/media-dock/
           cp assets/media-dock.svg package/media-dock/assets/
           (cd package && zip -qr ../media-dock-linux.zip media-dock)
           sha256sum media-dock-linux.zip > SHA256SUMS
-      - name: Publish GitHub release with verified archive
+      - name: Publish release when version is new
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" media-dock-linux.zip SHA256SUMS \
-            --title "Media Dock $GITHUB_REF_NAME" --generate-notes --verify-tag
+          set -euo pipefail
+          TAG="v$(python3 -c 'from version import VERSION; print(VERSION)')"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $TAG already exists; nothing to publish."
+            exit 0
+          fi
+          gh release create "$TAG" media-dock-linux.zip SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Media Dock $TAG" --generate-notes
