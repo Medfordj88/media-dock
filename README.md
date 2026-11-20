@@ -2,6 +2,32 @@
 
 An in-place upgrade for the existing Media Dock application on Zorin OS 18.1. Your edited service links and preferences in `~/.config/media-dock/config.json` are preserved. It **does not change, restart, or create Docker containers**.
 
+## Docker container updates (new in v0.4.5)
+
+Use **Media Dock → Docker updates** to monitor the two Docker Compose projects
+under `~/docker/media-stack` and `~/docker/immich`. The panel shows
+the weekly systemd timer's next run and last result, live container health,
+and a per-service update display. **Update now** requests confirmation,
+then runs the existing `/usr/local/bin/update-docker-stacks` script in
+a pseudo-terminal so Docker Compose can emit its real interactive progress.
+When Docker does not report a percentage, the progress indicator pulses
+instead of inventing one.
+
+**View weekly logs** reads the last 180 journal entries for
+`docker-weekly-update.service`; while a scheduled update is running, the
+display refreshes automatically. The weekly service and timer remain
+independent of the GUI. The updater script's existing flock lock prevents
+two simultaneous runs. The new panel does not install the updater or the
+systemd timer and does not itself change the schedule.
+
+This UI requires the executable updater script at
+`/usr/local/bin/update-docker-stacks` and an account already permitted
+to run Docker. For automatic updates, the existing systemd service and timer
+must also be installed. The dashboard uses no sudo or password-storage
+shortcut. **Back up the Immich database and verify restore procedures
+before enabling automatic upgrades**; the updater does not back up
+databases, validate compatibility, or automatically roll back failures.
+
 ## Install / upgrade
 
 1. Extract the ZIP in Downloads, replacing the old extracted folder if needed.

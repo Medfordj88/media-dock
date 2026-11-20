@@ -4,6 +4,10 @@
 from __future__ import annotations
 
 import concurrent.futures
+import codecs
+import os
+import pty
+import re
 import json
 import subprocess
 import time
@@ -100,6 +104,9 @@ button.drive-open label { color: #fff; }
 button.drive-open:hover { background: #547aa5; }
 button.drive-add { background: #2d4567; color: #fff; border: 1px solid #7895b4; min-height: 39px; border-radius: 10px; }
 button.drive-add label { color: #fff; }
+.docker-update-info { padding: 12px; background: #202d40; border: 1px solid #4d6481; border-radius: 11px; }
+.docker-update-name { color: #f0f5fd; font-size: 13px; }
+.docker-update-log { background: #0b121d; color: #d9e7ff; font-size: 12px; }
 
 """
 
@@ -142,6 +149,7 @@ class MediaDock:
         self.statuses = {}
         self.update_button = None
         self.update_check_active = False
+        self.docker_update_panel = None
         self.drive_volumes = []
         self.drive_cards = None
         self.drives_refresh_button = None
@@ -232,6 +240,7 @@ class MediaDock:
         action("Floating widget", "Open the floating clickable shortcut panel", lambda _: self.open_widget())
         action("Stack Flow", "See the media pipeline and VPN routing", lambda _: self.launch_tool("flow_chart.py"))
         action("Wallpaper widget", "Start the Conky wallpaper monitor", lambda _: self.launch_tool("wallpaper_widget.py", "--start"))
+        action("Docker updates", "Check and update Docker containers with live progress", lambda _: self.open_docker_updates())
         self.update_button = action("Check updates", "Check GitHub Releases for a verified update", lambda _: self.check_updates(manual=True))
         autostart = Gtk.CheckButton(label="Wallpaper at login")
         autostart.add_css_class("wallpaper-autostart")
@@ -279,6 +288,12 @@ class MediaDock:
             Gio.Subprocess.new(["/usr/bin/python3", str(script), *arguments], Gio.SubprocessFlags.NONE)
         except GLib.Error as exc:
             print(f"Could not launch {filename}: {exc}", file=sys.stderr)
+
+    def open_docker_updates(self):
+        if self.docker_update_panel and not self.docker_update_panel.closed:
+            self.docker_update_panel.window.present()
+            return
+        self.docker_update_panel = DockerUpdatePanel(self)
 
     def open_widget(self):
         self.launch_tool("widget.py")
@@ -942,6 +957,488 @@ class MediaDock:
 
         save.connect("clicked", do_save)
         dialog.present()
+
+
+
+class DockerUpdatePanel:
+    """Live Docker Compose updater UI. Runs the existing locked updater script."""
+
+    SCRIPT = Path("/usr/local/bin/update-docker-stacks")
+    SERVICE = "docker-weekly-update.service"
+    TIMER = "docker-weekly-update.timer"
+    ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\))")
+    BYTES = re.compile(r"(\d+(?:\.\d+)?)\s*([KMGT]?B)\s*/\s*(\d+(?:\.\d+)?)\s*([KMGT]?B)", re.I)
+    PERCENT = re.compile(r"(?<!\d)(100|[1-9]?\d)%")
+
+    def __init__(self, owner):
+        self.owner = owner
+        self.closed = False
+        self.running = False
+        self.weekly_running = False
+        self.process = None
+        self.master_fd = None
+        self.decoder = codecs.getincrementaldecoder("utf-8")("replace")
+        self.partial = ""
+        self.rows = {}
+        self.current_stack = ""
+        self.previous_journal = ""
+        self.last_log_line = ""
+        self.last_refresh = 0.0
+        self.last_journal_refresh = 0.0
+
+        window = Gtk.ApplicationWindow(application=owner.app, title="Docker updates")
+        window.set_transient_for(owner.window)
+        window.set_default_size(850, 720)
+        window.set_size_request(520, 420)
+        window.connect("close-request", self.on_close)
+        self.window = window
+
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        page.set_margin_top(20)
+        page.set_margin_bottom(20)
+        page.set_margin_start(22)
+        page.set_margin_end(22)
+        window.set_child(page)
+
+        title = label("Docker container updates", "page-title")
+        page.append(title)
+        page.append(label(
+            "media-stack (12) + immich (4) · Live updates from your local Docker host.",
+            "page-subtitle",
+        ))
+
+        info = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
+        info.add_css_class("docker-update-info")
+        self.state_label = label("Checking update services…", "section-title")
+        self.next_label = label("Next scheduled run: checking…", "form-help")
+        self.last_label = label("Last scheduled run: checking…", "form-help")
+        self.health_label = label("Container health: checking…", "form-help")
+        for widget in (self.state_label, self.next_label, self.last_label, self.health_label):
+            info.append(widget)
+        page.append(info)
+
+        actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=9)
+        actions.set_halign(Gtk.Align.START)
+        self.update_btn = Gtk.Button(label="Update now")
+        self.update_btn.add_css_class("media-action")
+        self.update_btn.connect("clicked", self.confirm_update)
+        actions.append(self.update_btn)
+
+        refresh_btn = Gtk.Button(label="Refresh status")
+        refresh_btn.add_css_class("media-action")
+        refresh_btn.connect("clicked", lambda _: self.refresh_status())
+        actions.append(refresh_btn)
+
+        logs_btn = Gtk.Button(label="View weekly logs")
+        logs_btn.add_css_class("media-action")
+        logs_btn.connect("clicked", lambda _: self.show_journal())
+        actions.append(logs_btn)
+        page.append(actions)
+
+        stage = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
+        self.stage_label = label("Idle — no downloads in progress", "form-help")
+        self.stage_bar = Gtk.ProgressBar()
+        self.stage_bar.set_pulse_step(0.05)
+        stage.append(self.stage_label)
+        stage.append(self.stage_bar)
+        page.append(stage)
+
+        services_heading = label("Containers", "section-title")
+        page.append(services_heading)
+        services_scroll = Gtk.ScrolledWindow()
+        services_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        services_scroll.set_min_content_height(130)
+        services_scroll.set_vexpand(True)
+        self.services_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=7)
+        services_scroll.set_child(self.services_box)
+        page.append(services_scroll)
+
+        expander = Gtk.Expander(label="Live output / update history")
+        expander.set_expanded(True)
+        log_scroll = Gtk.ScrolledWindow()
+        log_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        log_scroll.set_min_content_height(175)
+        log_scroll.set_vexpand(True)
+        self.log_view = Gtk.TextView()
+        self.log_view.set_editable(False)
+        self.log_view.set_cursor_visible(False)
+        self.log_view.set_monospace(True)
+        self.log_view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+        self.log_view.add_css_class("docker-update-log")
+        self.log_buffer = self.log_view.get_buffer()
+        log_scroll.set_child(self.log_view)
+        expander.set_child(log_scroll)
+        page.append(expander)
+        page.append(label(
+            "Bars use Docker's actual percentages when available; a moving bar means "
+            "the operation is active but Docker hasn't reported a measurable total. "
+            "Updates can restart services. Back up Immich's database first.",
+            "grid-note",
+        ))
+
+        self.append_log("Ready. Update now runs /usr/local/bin/update-docker-stacks.")
+        self.refresh_status()
+        GLib.timeout_add_seconds(6, self.tick)
+        window.present()
+
+    def on_close(self, _window):
+        if self.running:
+            self.stage_label.set_text(
+                "An update is running. Keep this window open until it finishes."
+            )
+            return True
+        self.closed = True
+        return False
+
+    def append_log(self, entry):
+        entry = entry.strip()
+        if not entry or entry == self.last_log_line or self.closed:
+            return
+        self.last_log_line = entry
+        if len(entry) > 700:
+            entry = entry[:700] + "…"
+        end = self.log_buffer.get_end_iter()
+        self.log_buffer.insert(end, entry + "\n")
+        if self.log_buffer.get_line_count() > 650:
+            self.log_buffer.delete(
+                self.log_buffer.get_start_iter(), self.log_buffer.get_iter_at_line(130)
+            )
+        self.log_view.scroll_to_iter(self.log_buffer.get_end_iter(), 0.0, False, 0.0, 0.0)
+
+    def add_row(self, key):
+        if key in self.rows:
+            return
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        name = label(key, "docker-update-name")
+        name.set_hexpand(True)
+        status = label("Waiting", "form-help", 1.0)
+        row.append(name)
+        row.append(status)
+        bar = Gtk.ProgressBar()
+        bar.set_pulse_step(0.07)
+        bar.set_visible(False)
+        box.append(row)
+        box.append(bar)
+        self.services_box.append(box)
+        self.rows[key] = (status, bar)
+
+    def set_row(self, key, text, fraction=None, pulse=False):
+        if key not in self.rows:
+            self.add_row(key)
+        status, bar = self.rows[key]
+        status.set_text(text)
+        if fraction is not None:
+            bar.set_visible(True)
+            bar.set_fraction(max(0.0, min(1.0, fraction)))
+        elif pulse:
+            bar.set_visible(True)
+            bar.pulse()
+
+    @staticmethod
+    def percent_of(text):
+        match = DockerUpdatePanel.PERCENT.search(text)
+        if match:
+            return int(match.group(1)) / 100
+        match = DockerUpdatePanel.BYTES.search(text)
+        if match:
+            scale = {"B": 1, "KB": 1024, "MB": 1024**2,
+                     "GB": 1024**3, "TB": 1024**4}
+            done = float(match.group(1)) * scale[match.group(2).upper()]
+            total = float(match.group(3)) * scale[match.group(4).upper()]
+            if total > 0:
+                return min(1.0, done / total)
+        return None
+
+    def track_line(self, line):
+        lower = line.lower()
+        if "media-stack" in lower and ("updating" in lower or "scanning" in lower):
+            self.current_stack = "media-stack"
+        elif "immich" in lower and ("updating" in lower or "scanning" in lower):
+            self.current_stack = "immich"
+
+        if "scanning" in lower or "checking registries" in lower:
+            self.stage_label.set_text("Stage 1 / 3 — checking for updated images")
+        elif "pulling" in lower or "downloading" in lower or "downloaded" in lower:
+            self.stage_label.set_text("Stage 2 / 3 — downloading updated images")
+        elif "applying" in lower or "recreating" in lower or "starting" in lower:
+            self.stage_label.set_text("Stage 3 / 3 — applying changes")
+        fraction = self.percent_of(line)
+        for key in list(self.rows):
+            stack, service = key.split("/", 1)
+            if self.current_stack and stack != self.current_stack:
+                continue
+            if not re.search(r"(?<![\w.-])" + re.escape(service) + r"(?![\w.-])", line, re.I):
+                continue
+            if "up to date" in lower or "already up to date" in lower:
+                self.set_row(key, "Up to date", 1.0)
+            elif "update downloaded" in lower or "pulled" in lower:
+                self.set_row(key, "New image downloaded", 1.0)
+            elif "healthy" in lower or "started" in lower or "running" in lower:
+                self.set_row(key, "Running", 1.0)
+            elif "error" in lower or "failed" in lower:
+                self.set_row(key, "Failed")
+            elif "pull" in lower or "download" in lower:
+                self.set_row(key, "Downloading", fraction, fraction is None)
+            elif "recreat" in lower or "start" in lower or "wait" in lower:
+                self.set_row(key, "Restarting", None, True)
+            elif "checking" in lower:
+                self.set_row(key, "Checking", None, True)
+
+    def consume_text(self, text):
+        self.partial += self.ANSI.sub("", text).replace("\r", "\n")
+        chunks = self.partial.split("\n")
+        self.partial = chunks.pop()
+        for line in chunks:
+            clean = "".join(ch for ch in line if ch.isprintable() or ch == "\t").strip()
+            if clean:
+                self.track_line(clean)
+                self.append_log(clean)
+
+    def read_pty(self, fd, _condition):
+        try:
+            data = os.read(fd, 32768)
+        except (OSError, BlockingIOError) as exc:
+            if isinstance(exc, BlockingIOError):
+                return True
+            data = b""
+        if data:
+            self.consume_text(self.decoder.decode(data))
+            return True
+        if self.partial.strip():
+            self.track_line(self.partial.strip())
+            self.append_log(self.partial.strip())
+            self.partial = ""
+        os.close(fd)
+        self.master_fd = None
+        GLib.timeout_add(250, self.finish_process)
+        return False
+
+    def finish_process(self):
+        if self.process is None:
+            return False
+        code = self.process.poll()
+        if code is None:
+            return True
+        self.running = False
+        self.update_btn.set_sensitive(True)
+        if code == 0:
+            self.stage_label.set_text("Update completed successfully")
+            self.state_label.set_text("Update finished")
+            self.stage_bar.set_fraction(1.0)
+            self.append_log("Finished successfully. Refreshing container health…")
+        else:
+            self.stage_label.set_text(f"Update finished with errors (exit {code})")
+            self.state_label.set_text("Update failed — review log")
+            self.stage_bar.set_fraction(0.0)
+            self.append_log(f"Update failed with exit code {code}.")
+        self.refresh_status()
+        return False
+
+    def start_update(self):
+        if self.running or self.closed:
+            return
+        if not self.SCRIPT.is_file() or not os.access(self.SCRIPT, os.X_OK):
+            self.owner.show_update_message(
+                "Docker updater missing",
+                "Install /usr/local/bin/update-docker-stacks from the weekly updater setup first."
+            )
+            return
+        try:
+            master, slave = pty.openpty()
+            try:
+                proc = subprocess.Popen(
+                    [str(self.SCRIPT)], stdin=subprocess.DEVNULL,
+                    stdout=slave, stderr=slave, start_new_session=True,
+                    close_fds=True,
+                )
+            finally:
+                os.close(slave)
+            os.set_blocking(master, False)
+        except OSError as exc:
+            self.owner.show_update_message("Could not start Docker update", str(exc))
+            return
+        self.process = proc
+        self.master_fd = master
+        self.running = True
+        self.current_stack = ""
+        self.partial = ""
+        self.last_log_line = ""
+        self.update_btn.set_sensitive(False)
+        self.state_label.set_text("Updating containers…")
+        self.stage_label.set_text("Stage 1 / 3 — checking registries")
+        self.stage_bar.set_fraction(0)
+        self.append_log("=== Manual Docker update started ===")
+        GLib.io_add_watch(master, GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR, self.read_pty)
+        GLib.timeout_add(350, self.pulse)
+
+    def pulse(self):
+        if not self.running or self.closed:
+            return False
+        self.stage_bar.pulse()
+        return True
+
+    def confirm_update(self, _button):
+        if self.running:
+            return
+        dialog = Gtk.Window(title="Confirm Docker update", transient_for=self.window, modal=True)
+        dialog.set_default_size(480, -1)
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        body.add_css_class("dialog-bg")
+        dialog.set_child(body)
+        body.append(label("Update both Docker Compose stacks?", "form-heading"))
+        message = label(
+            "This pulls new images and may restart media-stack and Immich containers. "
+            "Existing Docker volumes are preserved, but an update can change a database "
+            "or break compatibility. Confirm you have a tested Immich database backup first.",
+            "form-help",
+        )
+        message.set_wrap(True)
+        body.append(message)
+        buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        buttons.set_halign(Gtk.Align.END)
+        cancel = Gtk.Button(label="Cancel")
+        cancel.connect("clicked", lambda _: dialog.close())
+        proceed = Gtk.Button(label="Update now")
+        proceed.add_css_class("suggested-action")
+        proceed.connect("clicked", lambda _: (dialog.close(), self.start_update()))
+        buttons.append(cancel)
+        buttons.append(proceed)
+        body.append(buttons)
+        dialog.present()
+
+    @staticmethod
+    def get_snapshot():
+        def props(unit):
+            result = subprocess.run(
+                ["systemctl", "show", unit,
+                 "--property=LoadState,ActiveState,Result,NextElapseUSecRealtime,"
+                 "LastTriggerUSec,ExecMainExitTimestamp"],
+                capture_output=True, text=True, timeout=8,
+            )
+            return dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
+
+        timer = props(DockerUpdatePanel.TIMER)
+        service = props(DockerUpdatePanel.SERVICE)
+        containers = {}
+        ids = subprocess.run(["docker", "ps", "-aq"], capture_output=True,
+                             text=True, timeout=10)
+        if ids.returncode == 0 and ids.stdout.strip():
+            info = subprocess.run(
+                ["docker", "inspect", *ids.stdout.split()],
+                capture_output=True, text=True, timeout=15,
+            )
+            if info.returncode == 0:
+                for item in json.loads(info.stdout):
+                    labels = item.get("Config", {}).get("Labels") or {}
+                    stack = labels.get("com.docker.compose.project", "")
+                    name = labels.get("com.docker.compose.service", "")
+                    if stack not in {"media-stack", "immich"} or not name:
+                        continue
+                    state = item.get("State", {})
+                    health = (state.get("Health") or {}).get("Status")
+                    containers[f"{stack}/{name}"] = health or state.get("Status", "unknown")
+
+        services = set(containers)
+        for stack in ("media-stack", "immich"):
+            directory = Path.home() / "docker" / stack
+            if not directory.is_dir():
+                continue
+            try:
+                result = subprocess.run(
+                    ["docker", "compose", "config", "--services"],
+                    cwd=directory, capture_output=True, text=True, timeout=12,
+                )
+                if result.returncode == 0:
+                    services.update(f"{stack}/{name}" for name in result.stdout.splitlines())
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        return timer, service, containers, sorted(services)
+
+    def refresh_status(self):
+        if self.closed:
+            return
+        future = self.owner.executor.submit(self.get_snapshot)
+        future.add_done_callback(lambda f: GLib.idle_add(self.apply_snapshot, f))
+
+    def apply_snapshot(self, future):
+        if self.closed:
+            return False
+        try:
+            timer, service, containers, names = future.result()
+        except Exception as exc:
+            self.health_label.set_text(f"Status unavailable: {exc}")
+            return False
+        next_run = timer.get("NextElapseUSecRealtime", "") or "not scheduled"
+        last_run = service.get("ExecMainExitTimestamp", "") or "never"
+        if timer.get("LoadState") != "loaded":
+            next_run = "timer not installed"
+        self.next_label.set_text("Next weekly update: " + next_run)
+        self.last_label.set_text(
+            "Last scheduled run: " + last_run + " · " + service.get("Result", "unknown")
+        )
+        self.weekly_running = service.get("ActiveState") == "activating"
+        if not self.running:
+            self.state_label.set_text(
+                "Weekly update currently running" if self.weekly_running else
+                "Updater ready" if self.SCRIPT.exists() else "Updater script not installed"
+            )
+        healthy = sum(1 for x in containers.values() if x in ("healthy", "running"))
+        self.health_label.set_text(
+            f"Container health: {healthy}/{len(containers)} running or healthy"
+            if containers else "Container health: no Compose containers found"
+        )
+        for key in names:
+            self.add_row(key)
+            if not self.running and not self.weekly_running:
+                state = containers.get(key, "not running")
+                status, bar = self.rows[key]
+                status.set_text(state.capitalize())
+                bar.set_visible(False)
+        return False
+
+    def show_journal(self):
+        if self.running or self.closed:
+            return
+        future = self.owner.executor.submit(
+            lambda: subprocess.run(
+                ["journalctl", "-u", self.SERVICE, "-n", "180",
+                 "-o", "cat", "--no-pager"],
+                capture_output=True, text=True, timeout=12,
+            )
+        )
+        future.add_done_callback(lambda f: GLib.idle_add(self.display_journal, f))
+
+    def display_journal(self, future):
+        if self.closed or self.running:
+            return False
+        try:
+            output = future.result()
+            contents = output.stdout.strip() or output.stderr.strip() or "No update history yet."
+        except Exception as exc:
+            contents = str(exc)
+        if contents == self.previous_journal:
+            return False
+        self.previous_journal = contents
+        self.log_buffer.set_text("")
+        self.last_log_line = ""
+        self.current_stack = ""
+        for line in contents.splitlines()[-180:]:
+            self.track_line(line)
+            self.append_log(line)
+        return False
+
+    def tick(self):
+        if self.closed:
+            return False
+        now = time.monotonic()
+        if now - self.last_refresh > 15:
+            self.last_refresh = now
+            self.refresh_status()
+        if self.weekly_running and not self.running and now - self.last_journal_refresh > 6:
+            self.last_journal_refresh = now
+            self.show_journal()
+        return True
 
 
 if __name__ == "__main__":
