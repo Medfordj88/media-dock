@@ -150,6 +150,7 @@ class MediaDock:
         self.update_button = None
         self.update_check_active = False
         self.docker_update_panel = None
+        self.automation_center = None
         self.drive_volumes = []
         self.drive_cards = None
         self.drives_refresh_button = None
@@ -241,6 +242,7 @@ class MediaDock:
         action("Stack Flow", "See the media pipeline and VPN routing", lambda _: self.launch_tool("flow_chart.py"))
         action("Wallpaper widget", "Start the Conky wallpaper monitor", lambda _: self.launch_tool("wallpaper_widget.py", "--start"))
         action("Docker updates", "Check and update Docker containers with live progress", lambda _: self.open_docker_updates())
+        action("Automation center", "Monitor and manage discovered scripts and services", lambda _: self.open_automation_center())
         self.update_button = action("Check updates", "Check GitHub Releases for a verified update", lambda _: self.check_updates(manual=True))
         autostart = Gtk.CheckButton(label="Wallpaper at login")
         autostart.add_css_class("wallpaper-autostart")
@@ -294,6 +296,13 @@ class MediaDock:
             self.docker_update_panel.window.present()
             return
         self.docker_update_panel = DockerUpdatePanel(self)
+
+    def open_automation_center(self):
+        if self.automation_center and not self.automation_center.closed:
+            self.automation_center.window.present()
+            return
+        from automation_center import AutomationCenter
+        self.automation_center = AutomationCenter(self)
 
     def open_widget(self):
         self.launch_tool("widget.py")
