@@ -1,6 +1,6 @@
-# Media Dock 1.2 — launcher, Stack Flow and wallpaper widget
+# Media Dock — Linux media server launcher and automation dashboard
 
-An in-place upgrade for the existing Media Dock application on Zorin OS 18.1. Your edited service links and preferences in `~/.config/media-dock/config.json` are preserved. It **does not change, restart, or create Docker containers**.
+A GTK4 launcher and control dashboard for Linux media servers. Media Dock can discover local containers, track user services, show basic music-pipeline health, and offer optional desktop widgets. Existing service links and preferences in `~/.config/media-dock/config.json` are preserved on upgrade. Nothing is installed, started, or stopped simply by opening the app; operational controls require explicit confirmation.
 
 ## Automation Center (v0.5.0)
 
@@ -57,8 +57,8 @@ reconfigures another person's media stack.
 
 ## Docker container updates (new in v0.4.5)
 
-Use **Media Dock → Docker updates** to monitor the two Docker Compose projects
-under `~/docker/media-stack` and `~/docker/immich`. The panel shows
+Use **Media Dock → Docker updates** to monitor Compose-managed containers
+found on the local Docker host. The panel shows
 the weekly systemd timer's next run and last result, live container health,
 and a per-service update display. **Update now** requests confirmation,
 then runs the existing `/usr/local/bin/update-docker-stacks` script in
@@ -73,12 +73,12 @@ independent of the GUI. The updater script's existing flock lock prevents
 two simultaneous runs. The new panel does not install the updater or the
 systemd timer and does not itself change the schedule.
 
-This UI requires the executable updater script at
-`/usr/local/bin/update-docker-stacks` and an account already permitted
+The optional **Update now** action requires an existing executable updater script
+at `/usr/local/bin/update-docker-stacks` and an account already permitted
 to run Docker. For automatic updates, the existing systemd service and timer
 must also be installed. The dashboard uses no sudo or password-storage
-shortcut. **Back up the Immich database and verify restore procedures
-before enabling automatic upgrades**; the updater does not back up
+shortcut. **Back up application databases and verify restore procedures
+before enabling automatic upgrades**; the bundled GUI does not back up
 databases, validate compatibility, or automatically roll back failures.
 
 ## Install / upgrade
