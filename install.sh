@@ -33,8 +33,14 @@ install -m 0644 "$SCRIPT_DIR/updater.py" "$INSTALL_DIR/updater.py"
 install -m 0644 "$SCRIPT_DIR/version.py" "$INSTALL_DIR/version.py"
 install -m 0644 "$SCRIPT_DIR/stack_health.py" "$INSTALL_DIR/stack_health.py"
 install -m 0644 "$SCRIPT_DIR/flow_chart.py" "$INSTALL_DIR/flow_chart.py"
-install -m 0644 "$SCRIPT_DIR/automation_backend.py" "$INSTALL_DIR/automation_backend.py"
-install -m 0644 "$SCRIPT_DIR/automation_center.py" "$INSTALL_DIR/automation_center.py"
+for optional in automation_backend.py automation_center.py; do
+  if [[ -f "$SCRIPT_DIR/$optional" ]]; then
+    install -m 0644 "$SCRIPT_DIR/$optional" "$INSTALL_DIR/$optional"
+  else
+    # OTA bundle inlines these modules into approved legacy filenames.
+    rm -f "$INSTALL_DIR/$optional"
+  fi
+done
 install -m 0644 "$SCRIPT_DIR/wallpaper_widget.py" "$INSTALL_DIR/wallpaper_widget.py"
 sed "s|__INSTALL_DIR__|$INSTALL_DIR|g" "$SCRIPT_DIR/wallpaper.conky.in" > "$INSTALL_DIR/wallpaper.conky"
 chmod 0644 "$INSTALL_DIR/wallpaper.conky"
