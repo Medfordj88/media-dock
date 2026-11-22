@@ -2,6 +2,59 @@
 
 An in-place upgrade for the existing Media Dock application on Zorin OS 18.1. Your edited service links and preferences in `~/.config/media-dock/config.json` are preserved. It **does not change, restart, or create Docker containers**.
 
+## Automation Center (v0.5.0)
+
+Select **Media Dock → Automation center** to see locally discovered Docker
+containers and systemd *user* services. No stack names, usernames, mount paths,
+media apps, or Docker project counts are required. Status discovery runs locally
+using your regular user account and refreshes periodically.
+
+- Docker: discover running and stopped containers. A checkbox grants an individual
+  container permission for Start, Stop, and Restart, with a second confirmation
+  before each action. Commands use the existing Docker CLI permissions.
+- systemd user units: discover existing user services, and opt in to management
+  per unit. These actions run as the logged-in user, never sudo.
+- systemd system units: add specific units by name for read-only health and
+  journal logs. Media Dock deliberately does not provide privilege escalation.
+- User scripts: explicitly register a .py or .sh file *inside your home
+  directory*; scripts must be owned by the logged-in user. Run requires a
+  confirmation and invokes Python or Bash directly without shell interpolation.
+  Captured output is saved locally under
+  ~/.cache/media-dock/script-logs/ with owner-only permissions.
+- Music overview: opportunistically detects supported containers such as
+  slskd, Soularr, SoulSync, and Lidarr, without requiring any of them.
+  The status is based on Docker state; it **does not** claim to track
+  individual songs, job progress, or a verified end-to-end pipeline.
+
+Enabling controls is an explicit, saved preference in the existing
+~/.config/media-dock/config.json under the automation key.
+No integrations are permitted to modify the system when the panel first opens.
+An existing user config and all existing media links remain intact.
+The rest of the dashboard continues to work if Docker or systemd is missing.
+
+**Security / compatibility:** Docker access can grant effectively root-level
+control of the host. Only enable controls on systems you trust; Media Dock
+never tries to change Docker socket permissions or add users to groups.
+Stop/Restart can interrupt downloads, and custom scripts can execute arbitrary
+code with your account's privileges. No secrets or credentials are exported
+to GitHub. This is Linux-focused and still needs GTK validation on a live
+GNOME/Zorin desktop.
+
+### Publishing as a reusable app
+
+Media Dock is built for *discovery first, control by explicit opt-in*, not as a
+hard-coded copy of the original developer's home server. The current 12
+popular media service links are a **starter catalog**, not a requirement:
+users can edit those shortcuts independently of discovered containers.
+
+A possible future **first-download setup assistant** will offer: hardware/
+storage preflight, existing-server import or fresh Docker installation,
+select-your-own-apps presets, Compose configuration preview, secure permissions,
+VPN routing tests, persistence/backups, upgrades, and rollback. That setup
+assistant is intentionally a separate optional module, **not implemented
+or advertised as working in v0.5.0**. Nothing today silently installs or
+reconfigures another person's media stack.
+
 ## Docker container updates (new in v0.4.5)
 
 Use **Media Dock → Docker updates** to monitor the two Docker Compose projects
