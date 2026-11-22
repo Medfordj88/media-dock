@@ -5,6 +5,7 @@ are required. Discovery is read-only; mutation is explicitly enabled per item.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -16,6 +17,12 @@ from pathlib import Path
 NAME_PATTERN = re.compile(r"^[\w.@:-]+\.service$", re.ASCII)
 SCRIPT_LIMIT = 32
 OUTPUT_LIMIT = 30000
+
+
+def script_log_file(path: str, home: Path | None = None) -> Path:
+    base = (home or Path.home()) / ".cache" / "media-dock" / "script-logs"
+    digest = hashlib.sha256(path.encode("utf-8")).hexdigest()[:20]
+    return base / (digest + ".log")
 
 
 @dataclass(frozen=True)
@@ -243,10 +250,17 @@ def perform_action(item: Integration, config: dict, action: str,
             raise PermissionError("Script is missing or no longer safe to launch.")
         python = sys.executable if item.name.endswith(".py") else "/bin/bash"
         # No shell, no sudo, no implicit arguments. Script execution is user-approved.
-        proc = popen([python, item.name], cwd=str(Path(item.name).parent),
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                     stdin=subprocess.DEVNULL, start_new_session=True)
-        return "Launched PID " + str(proc.pid) + "; this is not a success verdict."
+        log_path = script_log_file(item.name, home)
+        log_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fd = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            with os.fdopen(fd, "wb") as output:
+                proc = popen([python, item.name], cwd=str(Path(item.name).parent),
+                             stdout=output, stderr=subprocess.STDOUT,
+                             stdin=subprocess.DEVNULL, start_new_session=True)
+        except OSError as exc:
+            raise RuntimeError("Could not launch script: " + str(exc)) from exc
+        return "Launched PID " + str(proc.pid) + ". Output: " + str(log_path)
     raise ValueError("Action not supported")
 
 
@@ -261,8 +275,14 @@ def recent_logs(item: Integration, runner=subprocess.run) -> str:
         if not valid_unit(item.name):
             raise ValueError("Invalid unit")
         cmd = ["journalctl", "-u", item.name, "-n", "100", "--no-pager"]
+    elif item.kind == "script":
+        file = script_log_file(item.name)
+        try:
+            return file.read_text(encoding="utf-8", errors="replace")[-OUTPUT_LIMIT:]
+        except OSError:
+            return "No output available for this custom script yet."
     else:
-        return "Custom scripts have no persistent log collector in this release."
+        return "Unsupported integration type."
     result = _call(cmd, timeout=12, runner=runner)
     if result is None:
         return "Log tool is unavailable."
