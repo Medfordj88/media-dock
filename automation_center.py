@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import copy
 
-from gi.repository import GLib, Gtk
+from gi.repository import GLib, Gtk, Pango
 
 from automation_backend import (
     add_script, add_system_unit, may_control, music_pipeline, perform_action,
@@ -18,7 +18,7 @@ from config import save_config
 def _text(message: str, style: str = "form-help") -> Gtk.Label:
     widget = Gtk.Label(label=message, xalign=0)
     widget.set_wrap(True)
-    widget.set_wrap_mode(2)  # Pango.WrapMode.WORD_CHAR
+    widget.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
     widget.add_css_class(style)
     return widget
 
@@ -154,8 +154,7 @@ class AutomationCenter:
             approve.set_active(may_control(item, self.owner.config))
             approve.connect("toggled", lambda w, i=item: self.toggle_permission(w, i))
             buttons.append(approve)
-        if item.kind != "script":
-            self.action_button(buttons, "Logs", lambda _w, i=item: self.show_logs(i))
+        self.action_button(buttons, "Logs", lambda _w, i=item: self.show_logs(i))
         if may_control(item, self.owner.config):
             if item.kind == "script":
                 self.action_button(buttons, "Run", lambda _w, i=item: self.confirm(i, "run"))
@@ -174,12 +173,14 @@ class AutomationCenter:
         parent.append(button)
 
     def toggle_permission(self, widget, item):
+        previous = copy.deepcopy(self.owner.config)
         try:
             set_control(self.owner.config, item, widget.get_active())
             save_config(self.owner.config)
         except (OSError, ValueError) as exc:
-            widget.set_active(not widget.get_active())
+            self.owner.config = previous
             self.status.set_text("Cannot save permission: " + str(exc))
+            self.refresh()
             return
         self.refresh()
 
