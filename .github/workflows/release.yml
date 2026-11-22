@@ -37,7 +37,7 @@ jobs:
           TAG="v$(python3 -c 'from version import VERSION; print(VERSION)')"
           echo "Preparing $TAG"
           mkdir -p package/media-dock/assets
-          cp install.sh uninstall.sh updater.py version.py config.py media_dock.py widget.py wallpaper_widget.py stack_health.py flow_chart.py wallpaper.conky.in README.md package/media-dock/
+          cp install.sh uninstall.sh updater.py version.py config.py media_dock.py widget.py wallpaper_widget.py stack_health.py flow_chart.py automation_backend.py automation_center.py wallpaper.conky.in README.md package/media-dock/
           cp assets/media-dock.svg package/media-dock/assets/
           (cd package && zip -qr ../media-dock-linux.zip media-dock)
           # Legacy updater v0.4.1 accepts only this strict manifest. Check before publishing.
@@ -47,7 +47,8 @@ jobs:
           allowed = {
               "install.sh", "uninstall.sh", "update.py", "updater.py", "version.py",
               "config.py", "media_dock.py", "widget.py", "wallpaper_widget.py",
-              "stack_health.py", "flow_chart.py", "wallpaper.conky.in",
+              "stack_health.py", "flow_chart.py", "automation_backend.py",
+              "automation_center.py", "wallpaper.conky.in",
               "assets/media-dock.svg", "README.md",
           }
           with ZipFile("media-dock-linux.zip") as zf:
