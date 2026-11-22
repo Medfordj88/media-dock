@@ -1012,7 +1012,7 @@ class DockerUpdatePanel:
         title = label("Docker container updates", "page-title")
         page.append(title)
         page.append(label(
-            "media-stack (12) + immich (4) · Live updates from your local Docker host.",
+            "Discovered Compose containers · Update now uses your installed updater script.",
             "page-subtitle",
         ))
 
@@ -1161,10 +1161,9 @@ class DockerUpdatePanel:
 
     def track_line(self, line):
         lower = line.lower()
-        if "media-stack" in lower and ("updating" in lower or "scanning" in lower):
-            self.current_stack = "media-stack"
-        elif "immich" in lower and ("updating" in lower or "scanning" in lower):
-            self.current_stack = "immich"
+        found_stack = re.search(r"(?:scanning|updating)\s+(?:compose\s+)?([\w.-]+)", lower)
+        if found_stack and any(key.startswith(found_stack.group(1) + "/") for key in self.rows):
+            self.current_stack = found_stack.group(1)
 
         if "scanning" in lower or "checking registries" in lower:
             self.stage_label.set_text("Stage 1 / 3 — checking for updated images")
@@ -1297,9 +1296,9 @@ class DockerUpdatePanel:
         dialog.set_child(body)
         body.append(label("Update both Docker Compose stacks?", "form-heading"))
         message = label(
-            "This pulls new images and may restart media-stack and Immich containers. "
-            "Existing Docker volumes are preserved, but an update can change a database "
-            "or break compatibility. Confirm you have a tested Immich database backup first.",
+            "This runs your installed Docker updater script, which may pull images and "
+            "restart its configured Compose projects. An upgrade can migrate or damage "
+            "application data. Confirm you have tested backups of all important databases first.",
             "form-help",
         )
         message.set_wrap(True)
@@ -1342,26 +1341,14 @@ class DockerUpdatePanel:
                     labels = item.get("Config", {}).get("Labels") or {}
                     stack = labels.get("com.docker.compose.project", "")
                     name = labels.get("com.docker.compose.service", "")
-                    if stack not in {"media-stack", "immich"} or not name:
+                    if not stack or not name:
                         continue
                     state = item.get("State", {})
                     health = (state.get("Health") or {}).get("Status")
                     containers[f"{stack}/{name}"] = health or state.get("Status", "unknown")
 
         services = set(containers)
-        for stack in ("media-stack", "immich"):
-            directory = Path.home() / "docker" / stack
-            if not directory.is_dir():
-                continue
-            try:
-                result = subprocess.run(
-                    ["docker", "compose", "config", "--services"],
-                    cwd=directory, capture_output=True, text=True, timeout=12,
-                )
-                if result.returncode == 0:
-                    services.update(f"{stack}/{name}" for name in result.stdout.splitlines())
-            except (OSError, subprocess.TimeoutExpired):
-                pass
+        # Discover all Compose-managed containers, not machine-specific projects.
         return timer, service, containers, sorted(services)
 
     def refresh_status(self):
