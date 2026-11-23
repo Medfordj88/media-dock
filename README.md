@@ -2,43 +2,34 @@
 
 A GTK4 launcher and control dashboard for Linux media servers. Media Dock can discover local containers, track user services, show basic music-pipeline health, and offer optional desktop widgets. Existing service links and preferences in `~/.config/media-dock/config.json` are preserved on upgrade. Nothing is installed, started, or stopped simply by opening the app; operational controls require explicit confirmation.
 
-## Automation Center (v0.5.0)
+## Automation Center (v0.5.2)
 
-Select **Media Dock → Automation center** to see locally discovered Docker
-containers and systemd *user* services. No stack names, usernames, mount paths,
-media apps, or Docker project counts are required. Status discovery runs locally
-using your regular user account and refreshes periodically.
+Select **Media Dock → Automation center** to see scripts belonging to the
+media stack, without a noisy inventory of GNOME background services or every
+Docker container. The panel checks these locations without recursively scanning
+container/application source trees:
 
-- Docker: discover running and stopped containers. A checkbox grants an individual
-  container permission for Start, Stop, and Restart, with a second confirmation
-  before each action. Commands use the existing Docker CLI permissions.
-- systemd user units: discover existing user services, and opt in to management
-  per unit. These actions run as the logged-in user, never sudo.
-- systemd system units: add specific units by name for read-only health and
-  journal logs. Media Dock deliberately does not provide privilege escalation.
-- User scripts: explicitly register a .py or .sh file *inside your home
-  directory*; scripts must be owned by the logged-in user. Run requires a
-  confirmation and invokes Python or Bash directly without shell interpolation.
-  Captured output is saved locally under
-  ~/.cache/media-dock/script-logs/ with owner-only permissions.
-- Music overview: opportunistically detects supported containers such as
-  slskd, Soularr, SoulSync, and Lidarr, without requiring any of them.
-  The status is based on Docker state; it **does not** claim to track
-  individual songs, job progress, or a verified end-to-end pipeline.
+- `~/docker/media-stack/` for top-level `.sh` and `.py` helpers.
+- `~/docker/media-stack/scripts/`, `automation/`, `automations/`, `bin/`,
+  and `tasks/` for immediate child script files.
+- Scripts explicitly registered through **Add media script**, which can live
+  elsewhere under the user's home directory.
+- The `docker-weekly-update.service` maintenance job, shown read-only with
+  status and journal logs if installed. Use **Docker updates** to run updates.
 
-Enabling controls is an explicit, saved preference in the existing
-~/.config/media-dock/config.json under the automation key.
-No integrations are permitted to modify the system when the panel first opens.
-An existing user config and all existing media links remain intact.
-The rest of the dashboard continues to work if Docker or systemd is missing.
+Unrelated user systemd services, Docker containers, and system units are **not
+discovered or shown** in the Automation Center. The rest of Media Dock still
+monitors Docker health and music services through its dedicated panels.
 
-**Security / compatibility:** Docker access can grant effectively root-level
-control of the host. Only enable controls on systems you trust; Media Dock
-never tries to change Docker socket permissions or add users to groups.
-Stop/Restart can interrupt downloads, and custom scripts can execute arbitrary
-code with your account's privileges. No secrets or credentials are exported
-to GitHub. This is Linux-focused and still needs GTK validation on a live
-GNOME/Zorin desktop.
+Discovering a script never executes it. Scripts must be user-owned `.sh` or
+`.py` files within the user's home folder, and the **Enable run** action
+explicitly registers a discovered script before the **Run** button appears.
+Every run requires confirmation and saves output to
+`~/.cache/media-dock/script-logs/`. The updater is intentionally read-only
+in this window.
+
+Existing user configuration and custom script registrations are preserved.
+The application does not alter Docker Compose files, systemd jobs, or scripts.
 
 ### Publishing as a reusable app
 
