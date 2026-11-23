@@ -9,6 +9,7 @@ from subprocess import CompletedProcess
 
 from automation_backend import (
     Integration, add_script, add_system_unit, discover_docker, discover_user_units,
+    discover_media_scripts,
     may_control, music_pipeline, perform_action, script_is_safe, set_control,
     settings, snapshot, valid_unit,
 )
@@ -95,6 +96,46 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(len(stages), 2)
         self.assertEqual(stages[0]["state"], "running")
         self.assertEqual(stages[1]["state"], "attention")
+
+    def test_only_media_stack_scripts_and_updater_are_shown(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            stack = home / "docker" / "media-stack"
+            (stack / "scripts").mkdir(parents=True)
+            (stack / "sonarr").mkdir()
+            (home / "unrelated").mkdir()
+
+            (stack / "cleanup.sh").write_text("#!/bin/bash\necho ok\n", encoding="utf-8")
+            (stack / "scripts" / "sync.py").write_text("print('ok')\n", encoding="utf-8")
+            (stack / "sonarr" / "module.py").write_text("print('not helper')\n", encoding="utf-8")
+            (home / "unrelated" / "unrelated.sh").write_text("echo no\n", encoding="utf-8")
+
+            service_argv = ("systemctl", "show", "docker-weekly-update.service", "--no-pager",
+                            "--property=LoadState,ActiveState,SubState,Description")
+            runner = FakeRunner({service_argv: (
+                "LoadState=loaded\nActiveState=inactive\nSubState=dead\n"
+                "Description=Weekly docker updater\n"
+            )})
+            items = snapshot({}, runner=runner, home=home)
+            self.assertEqual({x.kind for x in items}, {"script", "system_service"})
+            self.assertEqual({Path(x.name).name for x in items if x.kind == "script"},
+                             {"cleanup.sh", "sync.py"})
+            self.assertIn("docker-weekly-update.service", [x.name for x in items])
+            self.assertEqual(runner.calls, [list(service_argv)])
+            self.assertFalse(may_control(items[-1], {}))
+            # Discovered scripts are not executable until the user opts in.
+            self.assertFalse(may_control(items[0], {}))
+
+    def test_explicitly_added_media_script_outside_stack_can_be_shown(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            helper = home / "my-media-helper.py"
+            helper.write_text("print('ok')\n", encoding="utf-8")
+            config = {}
+            add_script(config, str(helper), home=home)
+            items = snapshot(config, runner=FakeRunner({}), home=home)
+            self.assertIn(str(helper), [x.name for x in items])
+            self.assertTrue(may_control(items[0], config))
 
     def test_missing_services_does_not_break_discovery(self):
         fake = FakeRunner({})

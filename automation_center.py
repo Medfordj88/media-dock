@@ -1,4 +1,4 @@
-"""Optional GTK4 control panel for discovered user services and containers.
+"""GTK4 control panel for media-stack scripts and scheduled maintenance.
 
 This window does not install a stack or run commands on startup.
 """
@@ -42,15 +42,14 @@ class AutomationCenter:
         self.window.set_child(outer)
         outer.append(_text("Automation center", "page-title"))
         outer.append(_text(
-            "Discover local Docker containers and user services. Monitoring is read-only "
-            "until you enable controls for an individual item. System services are always read-only.",
+            "Scripts from ~/docker/media-stack and scripts you added explicitly. "
+            "The scheduled Docker updater is shown for status and logs only.",
             "page-subtitle",
         ))
         bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=9)
         for title, handler in (
             ("Refresh", self.refresh),
-            ("Add custom script", lambda: self.add_dialog("script")),
-            ("Track system service", lambda: self.add_dialog("unit")),
+            ("Add media script", lambda: self.add_dialog("script")),
         ):
             button = Gtk.Button(label=title)
             button.add_css_class("media-action")
@@ -67,9 +66,8 @@ class AutomationCenter:
         scroll.set_child(self.content)
         outer.append(scroll)
         outer.append(_text(
-            "This release monitors service/container state, not individual media jobs. "
-            "A future provider integration can report queue and per-track progress. "
-            "Nothing here modifies your Docker Compose configuration.",
+            "Scripts are never run automatically by this window. Enable run explicitly "
+            "for discovered scripts; the Docker updater is controlled in Docker updates.",
             "grid-note",
         ))
         self.window.present()
@@ -107,32 +105,30 @@ class AutomationCenter:
 
         while child := self.content.get_first_child():
             self.content.remove(child)
-        stages = music_pipeline(items)
-        summary = "%d integrations found · %d music stages detected" % (len(items), len(stages))
-        self.status.set_text(summary)
+        scripts = [item for item in items if item.kind == "script"]
+        updater = [item for item in items if item.kind == "system_service"]
+        self.status.set_text(
+            "%d media scripts · %s" % (
+                len(scripts), "scheduled updater detected" if updater else "updater not installed"
+            )
+        )
 
-        self.content.append(_text("Music pipeline • detected services", "section-title"))
-        if not stages:
+        self.content.append(_text("Media-stack scripts · " + str(len(scripts)), "section-title"))
+        if not scripts:
             self.content.append(_text(
-                "No recognized music services detected. Configure your own Docker-based tools "
-                "as usual; this panel does not require Soularr, Lidarr, or any other app."
+                "No Bash/Python helpers found in ~/docker/media-stack. "
+                "Add a media-related script manually if it lives elsewhere."
             ))
-        for stage in stages:
-            services = ", ".join(i.name + " (" + i.state + ")" for i in stage["services"])
-            self.content.append(_text(stage["stage"] + " — " + services))
+        for item in scripts:
+            self.content.append(self.make_row(item))
 
-        for kind, heading in (
-            ("docker", "Docker containers"),
-            ("user_service", "User systemd services"),
-            ("system_service", "Tracked system services (read-only)"),
-            ("script", "Custom scripts (opt-in)"),
-        ):
-            section = [i for i in items if i.kind == kind]
-            self.content.append(_text(heading + "  ·  " + str(len(section)), "section-title"))
-            if not section:
-                self.content.append(_text("Nothing detected or configured."))
-            for item in section:
-                self.content.append(self.make_row(item))
+        self.content.append(_text("Scheduled Docker updater", "section-title"))
+        if not updater:
+            self.content.append(_text(
+                "docker-weekly-update.service is not installed or cannot be queried."
+            ))
+        for item in updater:
+            self.content.append(self.make_row(item))
         return False
 
     def make_row(self, item):
@@ -155,6 +151,8 @@ class AutomationCenter:
             approve.connect("toggled", lambda w, i=item: self.toggle_permission(w, i))
             buttons.append(approve)
         self.action_button(buttons, "Logs", lambda _w, i=item: self.show_logs(i))
+        if item.kind == "script" and item.state == "ready" and not may_control(item, self.owner.config):
+            self.action_button(buttons, "Enable run", lambda _w, i=item: self.enable_script(i))
         if may_control(item, self.owner.config):
             if item.kind == "script":
                 self.action_button(buttons, "Run", lambda _w, i=item: self.confirm(i, "run"))
@@ -171,6 +169,17 @@ class AutomationCenter:
         button.add_css_class("media-action")
         button.connect("clicked", callback)
         parent.append(button)
+
+    def enable_script(self, item):
+        previous = copy.deepcopy(self.owner.config)
+        try:
+            add_script(self.owner.config, item.name)
+            save_config(self.owner.config)
+        except (OSError, ValueError) as exc:
+            self.owner.config = previous
+            self.status.set_text("Cannot enable script: " + str(exc))
+            return
+        self.refresh()
 
     def toggle_permission(self, widget, item):
         previous = copy.deepcopy(self.owner.config)
@@ -251,8 +260,8 @@ class AutomationCenter:
         return False
 
     def add_dialog(self, kind):
-        title = "Add a custom script" if kind == "script" else "Track a system service"
-        prompt = ("Absolute path to a .py or .sh script inside your home folder:"
+        title = "Add a media-stack script" if kind == "script" else "Track a system service"
+        prompt = ("Absolute path to a media-related .py or .sh script inside your home folder:"
                   if kind == "script" else "System unit name, e.g. backup.service:")
         dialog = Gtk.Dialog(title=title, transient_for=self.window, modal=True)
         dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)

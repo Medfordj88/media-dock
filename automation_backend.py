@@ -156,14 +156,53 @@ def discover_scripts(entries: list[dict], home: Path | None = None) -> list[Inte
     return found
 
 
+def discover_media_scripts(home: Path | None = None) -> list[Integration]:
+    """Find media-stack helper scripts without scanning unrelated home folders.
+
+    Only the stack root and conventional automation directories are checked;
+    vendor/application source files in container folders are not listed.
+    Discovery never runs a script or grants permission to execute it.
+    """
+    home = (home or Path.home()).resolve()
+    root = home / "docker" / "media-stack"
+    folders = [root] + [root / name for name in
+                         ("scripts", "automation", "automations", "bin", "tasks")]
+    found = []
+    seen = set()
+    for folder in folders:
+        try:
+            paths = sorted(folder.iterdir(), key=lambda p: p.name.casefold())
+        except OSError:
+            continue
+        for path in paths:
+            name = str(path)
+            if name in seen or path.suffix not in (".sh", ".py"):
+                continue
+            if not script_is_safe(name, home):
+                continue
+            seen.add(name)
+            found.append(Integration("script", name, "ready", path.name, "media-stack"))
+            if len(found) >= SCRIPT_LIMIT:
+                return found
+    return found
+
+
 def snapshot(config: dict, runner=subprocess.run, home: Path | None = None) -> list[Integration]:
+    """Show only scripts associated with the media stack and its updater.
+
+    Never enumerate generic Docker containers, GNOME systemd user services,
+    or unrelated system services for the Automation Center.
+    """
     opts = settings(config)
-    # System-wide services are never enumerated or controllable by default.
-    all_items = discover_docker(runner)
-    all_items += discover_user_units(runner)
-    all_items += discover_system_units(opts["system_units"], runner)
-    all_items += discover_scripts(opts["scripts"], home)
-    return all_items
+    scripts = discover_media_scripts(home)
+    seen = {item.name for item in scripts}
+    for item in discover_scripts(opts["scripts"], home):
+        if item.name not in seen:
+            scripts.append(item)
+            seen.add(item.name)
+    # The scheduled updater runs /usr/local/bin/update-docker-stacks.
+    # It remains read-only here; the existing Docker updates panel runs it.
+    return scripts + discover_system_units(["docker-weekly-update.service"], runner)
 
 
 def music_pipeline(items: list[Integration]) -> list[dict]:
