@@ -9,6 +9,7 @@ import os
 import pty
 import re
 import json
+import signal
 import subprocess
 import time
 import copy
@@ -986,6 +987,12 @@ class DockerUpdatePanel:
         self.weekly_running = False
         self.process = None
         self.master_fd = None
+        self.pty_watch_id = None
+        self.watchdog_id = None
+        self.started_at = None
+        self.last_output_at = None
+        self.cancel_requested_at = None
+        self.current_stage = 1
         self.decoder = codecs.getincrementaldecoder("utf-8")("replace")
         self.partial = ""
         self.rows = {}
@@ -1042,13 +1049,21 @@ class DockerUpdatePanel:
         logs_btn.add_css_class("media-action")
         logs_btn.connect("clicked", lambda _: self.show_journal())
         actions.append(logs_btn)
+
+        self.cancel_btn = Gtk.Button(label="Cancel update")
+        self.cancel_btn.add_css_class("media-action")
+        self.cancel_btn.set_visible(False)
+        self.cancel_btn.connect("clicked", self.confirm_cancel)
+        actions.append(self.cancel_btn)
         page.append(actions)
 
         stage = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
         self.stage_label = label("Idle — no downloads in progress", "form-help")
+        self.elapsed_label = label("", "form-help")
         self.stage_bar = Gtk.ProgressBar()
         self.stage_bar.set_pulse_step(0.05)
         stage.append(self.stage_label)
+        stage.append(self.elapsed_label)
         stage.append(self.stage_bar)
         page.append(stage)
 
@@ -1091,9 +1106,13 @@ class DockerUpdatePanel:
         window.present()
 
     def on_close(self, _window):
+        # A killed child might leave a PTY open. Check the actual process, not
+        # only the cached running flag, before preventing the window from closing.
+        if self.running:
+            self.finish_process()
         if self.running:
             self.stage_label.set_text(
-                "An update is running. Keep this window open until it finishes."
+                "Update command still active. Use Cancel update before closing."
             )
             return True
         self.closed = True
@@ -1159,18 +1178,31 @@ class DockerUpdatePanel:
                 return min(1.0, done / total)
         return None
 
+    def set_stage(self, stage):
+        if stage <= self.current_stage:
+            return
+        self.current_stage = stage
+        titles = {
+            1: "Stage 1 / 3 — checking images",
+            2: "Stage 2 / 3 — downloading updated images",
+            3: "Stage 3 / 3 — deploying containers / checking readiness",
+        }
+        self.stage_label.set_text(titles[stage])
+
     def track_line(self, line):
         lower = line.lower()
         found_stack = re.search(r"(?:scanning|updating)\s+(?:compose\s+)?([\w.-]+)", lower)
         if found_stack and any(key.startswith(found_stack.group(1) + "/") for key in self.rows):
             self.current_stack = found_stack.group(1)
 
-        if "scanning" in lower or "checking registries" in lower:
-            self.stage_label.set_text("Stage 1 / 3 — checking for updated images")
-        elif "pulling" in lower or "downloading" in lower or "downloaded" in lower:
-            self.stage_label.set_text("Stage 2 / 3 — downloading updated images")
-        elif "applying" in lower or "recreating" in lower or "starting" in lower:
-            self.stage_label.set_text("Stage 3 / 3 — applying changes")
+        if any(token in lower for token in (
+            "applying", "recreating", "created", "starting", "started",
+            "waiting for", "waiting", "health", "image update results",
+            "up -d", "deployment",
+        )):
+            self.set_stage(3)
+        elif any(token in lower for token in ("pulling", "downloading", "downloaded", "pulled")):
+            self.set_stage(2)
         fraction = self.percent_of(line)
         for key in list(self.rows):
             stack, service = key.split("/", 1)
@@ -1211,14 +1243,20 @@ class DockerUpdatePanel:
                 return True
             data = b""
         if data:
+            self.last_output_at = time.monotonic()
             self.consume_text(self.decoder.decode(data))
             return True
         if self.partial.strip():
             self.track_line(self.partial.strip())
             self.append_log(self.partial.strip())
             self.partial = ""
-        os.close(fd)
-        self.master_fd = None
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        if self.master_fd == fd:
+            self.master_fd = None
+        self.pty_watch_id = None
         GLib.timeout_add(250, self.finish_process)
         return False
 
@@ -1229,8 +1267,27 @@ class DockerUpdatePanel:
         if code is None:
             return True
         self.running = False
+        self.process = None
         self.update_btn.set_sensitive(True)
-        if code == 0:
+        self.cancel_btn.set_visible(False)
+        if self.pty_watch_id is not None:
+            GLib.source_remove(self.pty_watch_id)
+            self.pty_watch_id = None
+        if self.master_fd is not None:
+            try:
+                os.close(self.master_fd)
+            except OSError:
+                pass
+            self.master_fd = None
+        if self.watchdog_id is not None:
+            GLib.source_remove(self.watchdog_id)
+            self.watchdog_id = None
+        if self.cancel_requested_at is not None:
+            self.stage_label.set_text("Update canceled — verify container status")
+            self.state_label.set_text("Update canceled")
+            self.stage_bar.set_fraction(0.0)
+            self.append_log(f"Updater canceled (exit {code}). Check for partially applied updates.")
+        elif code == 0:
             self.stage_label.set_text("Update completed successfully")
             self.state_label.set_text("Update finished")
             self.stage_bar.set_fraction(1.0)
@@ -1272,19 +1329,104 @@ class DockerUpdatePanel:
         self.current_stack = ""
         self.partial = ""
         self.last_log_line = ""
+        self.current_stage = 1
+        self.started_at = time.monotonic()
+        self.last_output_at = self.started_at
+        self.cancel_requested_at = None
         self.update_btn.set_sensitive(False)
+        self.cancel_btn.set_visible(True)
+        self.cancel_btn.set_sensitive(True)
+        self.elapsed_label.set_text("Elapsed: 0:00")
         self.state_label.set_text("Updating containers…")
         self.stage_label.set_text("Stage 1 / 3 — checking registries")
         self.stage_bar.set_fraction(0)
         self.append_log("=== Manual Docker update started ===")
-        GLib.io_add_watch(master, GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR, self.read_pty)
+        self.pty_watch_id = GLib.io_add_watch(master, GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR, self.read_pty)
         GLib.timeout_add(350, self.pulse)
+        self.watchdog_id = GLib.timeout_add_seconds(1, self.watch_update)
 
     def pulse(self):
         if not self.running or self.closed:
             return False
-        self.stage_bar.pulse()
+        # Do not present a moving indicator as evidence of progress on a stalled task.
+        if self.last_output_at is not None and time.monotonic() - self.last_output_at < 90:
+            self.stage_bar.pulse()
         return True
+
+    def watch_update(self):
+        """Poll the parent independent of PTY EOF, including abnormal child exits."""
+        if self.closed or not self.running or self.process is None:
+            self.watchdog_id = None
+            return False
+        now = time.monotonic()
+        if self.process.poll() is not None:
+            self.finish_process()
+            self.watchdog_id = None
+            return False
+        elapsed = int(now - self.started_at)
+        quiet = int(now - self.last_output_at)
+        self.elapsed_label.set_text(
+            f"Elapsed: {elapsed // 60}:{elapsed % 60:02d}  ·  "
+            f"No new output: {quiet // 60}:{quiet % 60:02d}"
+        )
+        if self.cancel_requested_at is not None:
+            if now - self.cancel_requested_at > 8:
+                self.stop_process_group(signal.SIGKILL)
+                self.cancel_requested_at = now  # avoid repeated rapid attempts
+                self.state_label.set_text("Canceling stalled updater (force-stop sent)")
+        elif quiet >= 90:
+            self.state_label.set_text(
+                "No updater output for 90+ seconds — may be stalled. Cancel is available."
+            )
+        return True
+
+    def stop_process_group(self, signum):
+        if self.process is None or self.process.poll() is not None:
+            return
+        # start_new_session=True makes the child the leader of its own
+        # process group; signal the entire group, not the Docker daemon.
+        try:
+            os.killpg(self.process.pid, signum)
+        except ProcessLookupError:
+            pass
+        except PermissionError as exc:
+            self.append_log("Could not terminate updater: " + str(exc))
+
+    def confirm_cancel(self, _button):
+        if not self.running or self.cancel_requested_at is not None:
+            return
+        dialog = Gtk.Window(title="Cancel Docker update?", transient_for=self.window, modal=True)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        box.add_css_class("dialog-bg")
+        dialog.set_child(box)
+        note = label(
+            "Stop this update and any Compose commands it started? "
+            "Containers already recreated will not be rolled back. "
+            "Check health afterward; the next scheduled update is unaffected.",
+            "form-help",
+        )
+        note.set_wrap(True)
+        box.append(note)
+        actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        cancel = Gtk.Button(label="Keep running")
+        cancel.connect("clicked", lambda _: dialog.close())
+        proceed = Gtk.Button(label="Stop update")
+        proceed.add_css_class("media-action")
+        proceed.connect("clicked", lambda _: (dialog.close(), self.cancel_update()))
+        actions.append(cancel)
+        actions.append(proceed)
+        box.append(actions)
+        dialog.present()
+
+    def cancel_update(self):
+        if not self.running or self.process is None:
+            return
+        self.cancel_requested_at = time.monotonic()
+        self.cancel_btn.set_sensitive(False)
+        self.stage_label.set_text("Canceling update…")
+        self.state_label.set_text("Sending stop signal to updater and child commands")
+        self.append_log("Cancellation requested — sending SIGTERM to updater process group.")
+        self.stop_process_group(signal.SIGTERM)
 
     def confirm_update(self, _button):
         if self.running:
@@ -1294,7 +1436,7 @@ class DockerUpdatePanel:
         body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
         body.add_css_class("dialog-bg")
         dialog.set_child(body)
-        body.append(label("Update both Docker Compose stacks?", "form-heading"))
+        body.append(label("Update configured Docker Compose projects?", "form-heading"))
         message = label(
             "This runs your installed Docker updater script, which may pull images and "
             "restart its configured Compose projects. An upgrade can migrate or damage "
