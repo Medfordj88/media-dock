@@ -55,6 +55,43 @@ assistant is intentionally a separate optional module, **not implemented
 or advertised as working in v0.5.0**. Nothing today silently installs or
 reconfigures another person's media stack.
 
+## v0.5.1 — cancellation and stalled Docker updater detection
+
+The Docker updates window now checks the **actual updater process** every second,
+even if a surviving child keeps the pseudo-terminal open. This fixes the window
+remaining locked when the updater was terminated externally. It shows elapsed
+time and time since the last output, warns after 90 seconds of silence, and has a
+**Cancel update** button with confirmation, SIGTERM of the updater process group,
+and SIGKILL escalation after 8 seconds. Canceling a partially deployed update
+does not roll back containers.
+
+Progress now moves forward through image checking, pulling, and container
+deployment/readiness rather than regressing to download stage when late messages
+mention a downloaded image. Silence is reported as silence, not success.
+
+**Important: the GUI is not the service updater.** For an existing locally
+installed update script, enforce an external deadline around every potentially
+hanging `docker compose up --wait` invocation using GNU coreutils `timeout`.
+Docker Compose's `--wait-timeout` covers its *readiness wait*, not every possible
+CLI/client hang. The recommended guarded pattern is:
+
+```bash
+if timeout --signal=TERM --kill-after=20s 300s \
+    docker compose --progress plain up -d --no-build --pull never \
+        --wait --wait-timeout 240; then
+    echo "Deployment completed"
+else
+    result=$?
+    echo "Deployment failed or timed out (exit ${result})" >&2
+    exit 1
+fi
+```
+
+The local updater is user-managed and **is not silently overwritten by an
+app release**. Apply this change to your installed updater separately and
+verify the Bash syntax, Compose configuration, and the scheduled service status.
+This same deadline must apply when the systemd timer runs unattended.
+
 ## Docker container updates (new in v0.4.5)
 
 Use **Media Dock → Docker updates** to monitor Compose-managed containers
