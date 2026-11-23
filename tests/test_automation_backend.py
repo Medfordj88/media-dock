@@ -105,16 +105,16 @@ class BackendTests(unittest.TestCase):
             (stack / "sonarr").mkdir()
             (home / "unrelated").mkdir()
 
-            (stack / "cleanup.sh").write_text("#!/bin/bash\\necho ok\\n", encoding="utf-8")
-            (stack / "scripts" / "sync.py").write_text("print('ok')\\n", encoding="utf-8")
-            (stack / "sonarr" / "module.py").write_text("print('not helper')\\n", encoding="utf-8")
-            (home / "unrelated" / "unrelated.sh").write_text("echo no\\n", encoding="utf-8")
+            (stack / "cleanup.sh").write_text("#!/bin/bash\necho ok\n", encoding="utf-8")
+            (stack / "scripts" / "sync.py").write_text("print('ok')\n", encoding="utf-8")
+            (stack / "sonarr" / "module.py").write_text("print('not helper')\n", encoding="utf-8")
+            (home / "unrelated" / "unrelated.sh").write_text("echo no\n", encoding="utf-8")
 
             service_argv = ("systemctl", "show", "docker-weekly-update.service", "--no-pager",
                             "--property=LoadState,ActiveState,SubState,Description")
             runner = FakeRunner({service_argv: (
-                "LoadState=loaded\\nActiveState=inactive\\nSubState=dead\\n"
-                "Description=Weekly docker updater\\n"
+                "LoadState=loaded\nActiveState=inactive\nSubState=dead\n"
+                "Description=Weekly docker updater\n"
             )})
             items = snapshot({}, runner=runner, home=home)
             self.assertEqual({x.kind for x in items}, {"script", "system_service"})
@@ -130,7 +130,7 @@ class BackendTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
             helper = home / "my-media-helper.py"
-            helper.write_text("print('ok')\\n", encoding="utf-8")
+            helper.write_text("print('ok')\n", encoding="utf-8")
             config = {}
             add_script(config, str(helper), home=home)
             items = snapshot(config, runner=FakeRunner({}), home=home)
