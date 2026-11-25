@@ -62,6 +62,9 @@ button.media-action { min-height: 42px; padding: 8px 13px; border-radius: 10px; 
 button.media-action label { color: #ffffff; }
 button.media-action:hover { background: #41628b; border-color: #98b7d9; }
 button.media-action:focus-visible { outline: 2px solid #a4c7ff; outline-offset: 2px; }
+menubutton.dashboard-menu > button { min-height: 34px; min-width: 36px; padding: 4px; border-radius: 9px; background: #27364c; border: 1px solid #415470; color: #f5f7fc; box-shadow: none; }
+menubutton.dashboard-menu > button:hover, menubutton.dashboard-menu > button:checked { background: #3b526e; }
+menubutton.dashboard-menu > button:focus-visible { outline: 2px solid #a4c7ff; outline-offset: 2px; }
 popover.media-menu > contents { background: #1d293b; color: #f5f7fc; border: 1px solid #4d607e; border-radius: 12px; padding: 6px; }
 popover.media-menu button { background: transparent; color: #f5f7fc; border: none; border-radius: 7px; padding: 7px 10px; min-height: 24px; }
 popover.media-menu button:hover, popover.media-menu button:focus-visible { background: #3b526e; }
@@ -192,6 +195,8 @@ class MediaDock:
 
         menu = Gtk.MenuButton()
         menu.set_icon_name("open-menu-symbolic")
+        menu.add_css_class("dashboard-menu")
+        menu.set_valign(Gtk.Align.CENTER)
         menu.set_tooltip_text("Media Dock menu")
         popover = Gtk.Popover()
         popover.add_css_class("media-menu")
@@ -224,7 +229,6 @@ class MediaDock:
         menu_box.append(self.update_button)
         popover.set_child(menu_box)
         menu.set_popover(popover)
-        header.pack_end(menu)
         self.window.set_titlebar(header)
 
         toolbar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=11)
@@ -235,6 +239,7 @@ class MediaDock:
         root.append(toolbar)
         intro = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
         intro.set_valign(Gtk.Align.CENTER)
+        intro.append(menu)
         text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
         text.set_hexpand(True)
         title = label("Your media, one click away.", "page-title")
