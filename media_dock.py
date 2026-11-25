@@ -62,6 +62,7 @@ button.media-action { min-height: 42px; padding: 8px 13px; border-radius: 10px; 
 button.media-action label { color: #ffffff; }
 button.media-action:hover { background: #41628b; border-color: #98b7d9; }
 button.media-action:focus-visible { outline: 2px solid #a4c7ff; outline-offset: 2px; }
+button.media-action.compact-update { min-height: 26px; padding: 4px 10px; font-size: 12px; border-radius: 9px; }
 checkbutton.wallpaper-autostart { color: #f5f7ff; font-size: 13px; }
 checkbutton.wallpaper-autostart label { color: #f5f7ff; }
 checkbutton.wallpaper-autostart check { background: #283951; border: 1px solid #a2b5d1; }
@@ -213,13 +214,27 @@ class MediaDock:
         intro = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
         intro.set_valign(Gtk.Align.CENTER)
         text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
-        text.append(label("Your media, one click away.", "page-title"))
-        text.append(label("Quick links to the apps you already run on your server.", "page-subtitle"))
+        text.set_hexpand(True)
+        title = label("Your media, one click away.", "page-title")
+        title.set_wrap(True)
+        text.append(title)
+        subtitle = label("Quick links to the apps you already run on your server.", "page-subtitle")
+        subtitle.set_wrap(True)
+        text.append(subtitle)
         intro.append(text)
+
+        status_actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        status_actions.set_halign(Gtk.Align.END)
+        self.update_button = Gtk.Button(label="Check updates")
+        self.update_button.add_css_class("media-action")
+        self.update_button.add_css_class("compact-update")
+        self.update_button.set_valign(Gtk.Align.CENTER)
+        self.update_button.set_tooltip_text("Check GitHub Releases for a verified update")
+        self.update_button.connect("clicked", lambda _: self.check_updates(manual=True))
+        status_actions.append(self.update_button)
         self.status_summary = label("Checking services…", "pill")
-        self.status_summary.set_halign(Gtk.Align.END)
-        self.status_summary.set_hexpand(True)
-        intro.append(self.status_summary)
+        status_actions.append(self.status_summary)
+        intro.append(status_actions)
         toolbar.append(intro)
 
         actions = Gtk.FlowBox()
@@ -244,7 +259,6 @@ class MediaDock:
         action("Wallpaper widget", "Start the Conky wallpaper monitor", lambda _: self.launch_tool("wallpaper_widget.py", "--start"))
         action("Docker updates", "Check and update Docker containers with live progress", lambda _: self.open_docker_updates())
         action("Automation center", "Monitor and manage discovered scripts and services", lambda _: self.open_automation_center())
-        self.update_button = action("Check updates", "Check GitHub Releases for a verified update", lambda _: self.check_updates(manual=True))
         autostart = Gtk.CheckButton(label="Wallpaper at login")
         autostart.add_css_class("wallpaper-autostart")
         autostart.set_tooltip_text("Start the Conky wallpaper panel after login")
