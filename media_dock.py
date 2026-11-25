@@ -352,19 +352,7 @@ class MediaDock:
         self.launch_tool("widget.py")
 
     def auto_check_updates(self):
-        """Check at most once daily without blocking the GTK event loop."""
-        stamp = Path.home() / ".cache/media-dock-update-check.json"
-        try:
-            last = json.loads(stamp.read_text(encoding="utf-8")).get("checked_at", 0)
-            if time.time() - float(last) < 86400:
-                return False
-        except (OSError, ValueError, TypeError):
-            pass
-        try:
-            stamp.parent.mkdir(parents=True, exist_ok=True)
-            stamp.write_text(json.dumps({"checked_at": time.time()}), encoding="utf-8")
-        except OSError:
-            pass
+        """Check once on every fresh launch without blocking the GTK event loop."""
         self.check_updates(manual=False)
         return False
 
