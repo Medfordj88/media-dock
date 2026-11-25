@@ -194,8 +194,9 @@ The GTK graphical view and Conky rendering need validation on your actual Zorin 
 
 ## OTA updates (GitHub Releases)
 
-Media Dock now has a **Check updates** button in the GTK launcher. It also
-checks for a new stable release in the background at most once per 24 hours.
+Media Dock has a **Check updates** action in the hamburger menu. It also
+checks for a new stable release in the background on every fresh launch and
+once every 24 hours while the launcher remains open.
 It does **not** install code without asking. Once you accept, the updater:
 
 1. Queries the latest stable release in `Medfordj88/media-dock`.
@@ -213,7 +214,8 @@ python3 ~/.local/share/media-dock/updater.py --install
 python3 ~/.local/share/media-dock/updater.py --rollback
 ```
 
-The current launcher and Conky processes should be restarted after an upgrade.
+After an approved update installed through the launcher, Media Dock automatically
+restarts itself. Separately running widgets and Conky processes may need a manual restart.
 No Docker containers are changed. The updater will not install missing system
 packages during an upgrade; use `bash install.sh` if new dependencies are needed.
 
