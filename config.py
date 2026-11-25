@@ -278,3 +278,183 @@ def combine_shortcuts(pinned: list[dict], volumes: list[dict], home: Path | None
             by_path[path] = len(results)
             results.append({"name": name, "path": path, "kind": "folder", "available": Path(path).is_dir(), "pinned": True, "id": pin.get("id")})
     return results
+
+
+# Live service I/O: exact Docker Engine counters, sampled without root or SDK.
+import concurrent.futures
+import http.client
+import socket
+import time
+
+
+class _DockerUnixHTTP(http.client.HTTPConnection):
+    def __init__(self, path):
+        super().__init__("localhost", timeout=4)
+        self.path = path
+
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect(self.path)
+
+
+def _io_docker(*args):
+    return subprocess.run(["docker", *args], text=True, capture_output=True,
+                          check=True, timeout=5).stdout
+
+
+def _io_socket():
+    endpoint = os.environ.get("DOCKER_HOST")
+    if not endpoint or os.environ.get("DOCKER_CONTEXT"):
+        endpoint = _io_docker("context", "inspect", "--format",
+                              "{{.Endpoints.docker.Host}}").strip()
+    if not endpoint.startswith("unix://"):
+        raise ValueError("Local Unix Docker socket required")
+    return endpoint[len("unix://"):]
+
+
+def io_counters(payload):
+    """Return RX, TX, block read, block write bytes; unknown values stay None."""
+    networks = payload.get("networks")
+    rx = tx = None
+    if networks:
+        rx = sum(int(n.get("rx_bytes", 0)) for n in networks.values())
+        tx = sum(int(n.get("tx_bytes", 0)) for n in networks.values())
+    entries = (payload.get("blkio_stats") or {}).get("io_service_bytes_recursive")
+    read = write = None
+    if isinstance(entries, list):
+        read = sum(int(e.get("value", 0)) for e in entries if e.get("op", "").lower() == "read")
+        write = sum(int(e.get("value", 0)) for e in entries if e.get("op", "").lower() == "write")
+    return rx, tx, read, write
+
+
+def io_rates(previous, current, elapsed):
+    """Never turn a missing sample, counter reset or restart into false traffic."""
+    if elapsed <= 0:
+        return (None,) * 4
+    return tuple((b - a) / elapsed if a is not None and b is not None and b >= a else None
+                 for a, b in zip(previous, current))
+
+
+def _io_sample_one(path, cid):
+    client = _DockerUnixHTTP(path)
+    try:
+        client.request("GET", "/containers/" + cid + "/stats?stream=false&one-shot=true")
+        response = client.getresponse()
+        if response.status != 200:
+            return None
+        return time.monotonic(), io_counters(json.loads(response.read()))
+    except (OSError, ValueError, TypeError, http.client.HTTPException):
+        return None
+    finally:
+        client.close()
+
+
+def _io_normalize(value):
+    return re.sub(r"[^a-z0-9]", "", str(value).casefold())
+
+
+def _io_match(service, containers):
+    keys = {_io_normalize(service.get("id", "")), _io_normalize(service.get("name", ""))}
+    aliases = {"immich": {"immichserver"}, "seerr": {"jellyseerr", "overseerr"},
+               "qbittorrent": {"qbittorrentvpn"}}
+    for key in list(keys):
+        keys.update(aliases.get(key, set()))
+    keys.discard("")
+    matches = [c for c in containers if keys.intersection(
+        {_io_normalize(c["name"]), _io_normalize(c["compose"])})]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _io_owner(container, containers):
+    mode = container["network"]
+    if not mode.startswith("container:"):
+        return container
+    target = mode.split(":", 1)[1]
+    matches = [c for c in containers if c["id"].startswith(target) or c["name"] == target]
+    return matches[0] if len(matches) == 1 else None
+
+
+def io_format_rate(value):
+    if value is None:
+        return "—"
+    if value < 1024:
+        return f"{value:.0f} B/s"
+    if value < 1024 ** 2:
+        return f"{value / 1024:.1f} KiB/s"
+    if value < 1024 ** 3:
+        return f"{value / 1024 ** 2:.1f} MiB/s"
+    return f"{value / 1024 ** 3:.1f} GiB/s"
+
+
+def sample_service_io(config, previous):
+    """Collect one batch; return per-card strings and a new counter baseline."""
+    result = {}
+    local_hosts = {"localhost", "127.0.0.1", "::1", socket.gethostname().lower(),
+                   socket.getfqdn().lower()}
+    services = [s for s in config["services"] if
+                (urlsplit(resolve_url(s["url"], config["server_host"])).hostname or "").lower()
+                in local_hosts]
+    for s in config["services"]:
+        result[s["id"]] = ("Net: —", "Disk: —", "Local Docker metrics unavailable for this launcher.")
+    if not services:
+        return result, {}
+    try:
+        path = _io_socket()
+        ids = _io_docker("ps", "--no-trunc", "--quiet").split()
+        if not ids:
+            return result, {}
+        template = '{{json .Id}}\t{{json .Name}}\t{{json (index .Config.Labels "com.docker.compose.service")}}\t{{json .HostConfig.NetworkMode}}\t{{json .State.StartedAt}}'
+        lines = _io_docker("inspect", "--format", template, *ids).splitlines()
+        containers = []
+        for line in lines:
+            cid, name, compose, network, started = [json.loads(x) for x in line.split("\t")]
+            containers.append({"id": cid, "name": name.lstrip("/"), "compose": compose or "",
+                               "network": network, "started": started})
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+        return result, {}
+
+    matched = {s["id"]: _io_match(s, containers) for s in services}
+    owners = {c["id"]: _io_owner(c, containers) for c in containers}
+    shared = {o["id"] for c in containers if (o := owners[c["id"]]) and o["id"] != c["id"]}
+    wanted = {}
+    for c in matched.values():
+        if c:
+            wanted[c["id"]] = c
+            owner = owners[c["id"]]
+            if owner:
+                wanted[owner["id"]] = owner
+    baseline = {}
+    rates = {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+        tasks = {cid: pool.submit(_io_sample_one, path, cid) for cid in wanted}
+        for cid, task in tasks.items():
+            sample = task.result()
+            if sample is None:
+                continue
+            now, counters = sample
+            key = (cid, wanted[cid]["started"])
+            baseline[key] = (now, counters)
+            if key in previous:
+                before, old = previous[key]
+                rates[cid] = io_rates(old, counters, now - before)
+
+    for sid, c in matched.items():
+        if not c:
+            continue
+        cid = c["id"]
+        owner = owners[cid]
+        disk = rates.get(cid, (None,) * 4)[2:]
+        net = (None, None)
+        network_label = "Net"
+        tooltip = "Live Docker network RX/TX and block-device read/write rates. Disk cache and network filesystems may not be counted."
+        if owner and owner["network"] not in ("host", "none") and not owner["network"].startswith("container:"):
+            net = rates.get(owner["id"], (None,) * 4)[:2]
+            if owner["id"] in shared:
+                network_label = "Net shared"
+                tooltip += " Network counters are shared through " + owner["name"] + "; not individual app traffic."
+        elif c["network"] == "host":
+            tooltip += " Host networking cannot be attributed per container."
+        result[sid] = (f"{network_label}: ↓ {io_format_rate(net[0])}  ↑ {io_format_rate(net[1])}",
+                       f"Disk: R {io_format_rate(disk[0])}  W {io_format_rate(disk[1])}", tooltip)
+    return result, baseline
