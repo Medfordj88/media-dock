@@ -31,7 +31,7 @@ except (ImportError, ValueError) as exc:
         f"Details: {exc}"
     )
 
-from config import combine_shortcuts, discover_volumes, validate_folder_path, sample_service_io
+from config import combine_shortcuts, discover_volumes, validate_folder_path, sample_service_io, discover_dashboard_apps
 from version import VERSION, changes_between
 
 from config import (
@@ -174,6 +174,9 @@ class MediaDock:
         self.drives_refresh_button = None
         self.drives_refresh_active = False
         self.drives_last_checked = 0
+        self.discovery_active = False
+        self.discovery_dialog = None
+        self.discovery_snoozed = set()
 
     def run(self, argv):
         status = self.app.run(argv)
@@ -234,6 +237,7 @@ class MediaDock:
         menu_action("Add a launcher", self.edit_service)
         menu_action("Settings", self.edit_server)
         menu_action("Refresh services", self.refresh_statuses)
+        menu_action("Discover apps", lambda: self.scan_dashboard_apps(manual=True))
         menu_box.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
         # Keep a regular Gtk.Button so the updater can change its label and
         # sensitivity while checking or installing.
@@ -332,6 +336,7 @@ class MediaDock:
         self.window.present()
         GLib.idle_add(self.show_restart_confirmation)
         GLib.timeout_add_seconds(3, self.auto_check_updates)
+        GLib.timeout_add_seconds(8, self.initial_discovery)
         GLib.timeout_add_seconds(24 * 60 * 60, self.daily_check_updates)
 
     def launch_tool(self, filename: str, *arguments: str):
@@ -547,13 +552,130 @@ class MediaDock:
         self.executor.shutdown(wait=False, cancel_futures=True)
         return False
 
+    def initial_discovery(self):
+        self.scan_dashboard_apps()
+        return False
+
     def periodic_refresh(self):
         if self.window is None:
             return False
         self.refresh_statuses()
+        self.scan_dashboard_apps()
         if time.time() - self.drives_last_checked > 110:
             self.refresh_drives()
         return True
+
+    def scan_dashboard_apps(self, manual=False):
+        if self.config_error or self.discovery_active or self.discovery_dialog is not None:
+            return
+        if any(w.get_visible() and w.get_modal() and w.get_transient_for() == self.window
+               for w in Gtk.Window.list_toplevels()):
+            return
+        self.discovery_active = True
+        try:
+            future = self.executor.submit(discover_dashboard_apps, copy.deepcopy(self.config), manual)
+        except RuntimeError:
+            self.discovery_active = False
+            return
+        future.add_done_callback(lambda f: GLib.idle_add(self.discovery_done, f, manual))
+
+    def discovery_done(self, future, manual):
+        self.discovery_active = False
+        if self.window is None or not self.window.get_visible():
+            return False
+        try:
+            candidates = future.result()
+        except Exception as exc:
+            if not manual:
+                return False
+            candidates = []
+            message = "Docker discovery is unavailable: " + str(exc)
+        else:
+            message = "No new local Docker web apps were found."
+        if self.discovery_dialog is not None or any(
+                w.get_visible() and w.get_modal() and w.get_transient_for() == self.window
+                for w in Gtk.Window.list_toplevels()):
+            return False
+        current_keys = {s.get("discovery_key") for s in self.config["services"]}
+        current_urls = {self.service_url(s) for s in self.config["services"]}
+        candidates = [s for s in candidates if s["discovery_key"] not in current_keys
+                      and self.service_url(s) not in current_urls
+                      and (manual or s["discovery_key"] not in self.discovery_snoozed)]
+        if not candidates and not manual:
+            return False
+        dialog, body = self.create_dialog(
+            "New apps discovered" if candidates else "Discover apps",
+            "Add the Docker web apps you want in Media Dock. Existing launchers are unchanged."
+            if candidates else message, 560)
+        self.discovery_dialog = dialog
+        keys = {s["discovery_key"] for s in candidates}
+
+        def on_close(_window):
+            self.discovery_snoozed.update(keys)
+            self.discovery_dialog = None
+            return False
+
+        dialog.connect("close-request", on_close)
+        choices = []
+        if candidates:
+            scroll = Gtk.ScrolledWindow()
+            scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+            scroll.set_max_content_height(280)
+            scroll.set_propagate_natural_height(True)
+            rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=9)
+            scroll.set_child(rows)
+            for service in candidates:
+                check = Gtk.CheckButton(label=service["name"] + "  ·  " + service["group"])
+                check.set_active(True)
+                rows.append(check)
+                rows.append(label(self.service_url(service), "form-help"))
+                choices.append((check, service))
+            body.append(scroll)
+        error = label("", "error-text")
+        error.set_wrap(True)
+        error.set_visible(False)
+        body.append(error)
+        buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        buttons.set_halign(Gtk.Align.END)
+        body.append(buttons)
+        later = Gtk.Button(label="Not now" if candidates else "Close")
+        later.connect("clicked", lambda _: dialog.close())
+        buttons.append(later)
+
+        def apply(ignore=False):
+            changed = copy.deepcopy(self.config)
+            dismissed = set(changed.get("discovery_ignored", []))
+            if ignore:
+                dismissed.update(keys)
+            else:
+                for check, service in choices:
+                    if check.get_active():
+                        changed["services"].append(service)
+                        dismissed.discard(service["discovery_key"])
+            changed["discovery_ignored"] = sorted(dismissed)
+            try:
+                save_config(changed)
+            except (OSError, ValueError) as exc:
+                error.set_text(str(exc))
+                error.set_visible(True)
+                return
+            self.config = changed
+            self.render_services()
+            self.refresh_statuses()
+            self.refresh_service_io()
+            dialog.close()
+
+        if candidates:
+            ignore = Gtk.Button(label="Ignore all")
+            ignore.set_tooltip_text("Hide these suggestions until Discover apps is chosen manually")
+            ignore.connect("clicked", lambda _: apply(True))
+            buttons.append(ignore)
+            add = Gtk.Button(label="Add selected")
+            add.add_css_class("suggested-action")
+            add.connect("clicked", lambda _: apply())
+            buttons.append(add)
+        dialog.present()
+        return False
 
     def service_url(self, service):
         return resolve_url(service["url"], self.config["server_host"])
@@ -1110,6 +1232,10 @@ class MediaDock:
             def remove_service(_):
                 changed = copy.deepcopy(self.config)
                 changed["services"] = [s for s in changed["services"] if s["id"] != service["id"]]
+                if service.get("discovery_key"):
+                    ignored = set(changed.get("discovery_ignored", []))
+                    ignored.add(service["discovery_key"])
+                    changed["discovery_ignored"] = sorted(ignored)
                 try:
                     save_config(changed)
                 except OSError as exc:

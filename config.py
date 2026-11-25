@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 
 APP_NAME = "Media Dock"
 CONFIG_FILE = Path.home() / ".config" / "media-dock" / "config.json"
-GROUPS = ["Watch", "Requests", "Library", "Downloads", "Music", "Photos", "Tools"]
+GROUPS = ["Watch", "Requests", "Library", "Downloads", "Music", "Photos", "Games", "Tools"]
 ACCENTS = ["orange", "coral", "violet", "blue", "green", "cyan", "pink"]
 
 # These are starting values for the user's *existing* Zorin media stack.
@@ -355,6 +355,10 @@ def _io_normalize(value):
 
 
 def _io_match(service, containers):
+    if service.get("container_name"):
+        exact = [c for c in containers if c["name"] == service["container_name"]]
+        if len(exact) == 1:
+            return exact[0]
     keys = {_io_normalize(service.get("id", "")), _io_normalize(service.get("name", ""))}
     aliases = {"immich": {"immichserver"}, "seerr": {"jellyseerr", "overseerr"},
                "qbittorrent": {"qbittorrentvpn"}}
@@ -458,3 +462,107 @@ def sample_service_io(config, previous):
         result[sid] = (f"{network_label}: ↓ {io_format_rate(net[0])}  ↑ {io_format_rate(net[1])}",
                        f"Disk: R {io_format_rate(disk[0])}  W {io_format_rate(disk[1])}", tooltip)
     return result, baseline
+
+
+# Read-only discovery of locally published Compose web applications.
+_DISCOVERY_KNOWN = {
+    "romarr": ("ROMarr", "Games", "RA", "violet", 6868),
+    "romm": ("RomM", "Games", "RM", "green", 8080),
+}
+_DISCOVERY_INFRA = re.compile(
+    r"(^|[-_.])(?:db|database|mariadb|mysql|postgres(?:ql)?|redis|memcached|"
+    r"mongo(?:db)?|gluetun|vpn|worker|sidecar|flaresolverr)(?:$|[-_.])", re.I
+)
+
+
+def _discovery_local(config):
+    host = config.get("server_host", "").strip("[]").lower()
+    return host in {"localhost", "127.0.0.1", "::1",
+                    socket.gethostname().lower(), socket.getfqdn().lower()}
+
+
+def _discovery_web(port):
+    for cls, scheme in ((http.client.HTTPConnection, "http"),
+                        (http.client.HTTPSConnection, "https")):
+        conn = cls("127.0.0.1", port, timeout=0.6)
+        try:
+            conn.request("HEAD", "/")
+            response = conn.getresponse()
+            if 100 <= response.status <= 599:
+                return scheme
+        except (OSError, http.client.HTTPException, ValueError):
+            pass
+        finally:
+            conn.close()
+    return None
+
+
+def discovery_candidates(config, containers, probe=_discovery_web, include_ignored=False):
+    """Propose launchers without modifying configuration or Docker."""
+    if not _discovery_local(config):
+        return []
+    ignored = set(config.get("discovery_ignored", [])) if not include_ignored else set()
+    names = {_io_normalize(s.get(k, "")) for s in config["services"] for k in ("id", "name")}
+    identities = {s.get("discovery_key") for s in config["services"]}
+    used_ports = set()
+    for s in config["services"]:
+        parsed = urlsplit(resolve_url(s["url"], config["server_host"]))
+        if _discovery_local({"server_host": parsed.hostname or ""}):
+            used_ports.add(parsed.port or (443 if parsed.scheme == "https" else 80))
+    results = []
+    for item in sorted(containers, key=lambda x: x.get("Name", "")):
+        labels = (item.get("Config") or {}).get("Labels") or {}
+        project = labels.get("com.docker.compose.project")
+        service = labels.get("com.docker.compose.service")
+        name = item.get("Name", "").lstrip("/")
+        if not project or not service or not name or not (item.get("State") or {}).get("Running"):
+            continue
+        key = project + "/" + service
+        if key in ignored or key in identities:
+            continue
+        if any(_io_normalize(n) in names for n in (service, name)):
+            continue
+        if _DISCOVERY_INFRA.search(service) or _DISCOVERY_INFRA.search(name):
+            continue
+        known = _DISCOVERY_KNOWN.get(service.lower()) or _DISCOVERY_KNOWN.get(name.lower())
+        bindings = (item.get("NetworkSettings") or {}).get("Ports") or {}
+        ports = set()
+        for internal, entries in bindings.items():
+            if not internal.endswith("/tcp") or not entries:
+                continue
+            if known and internal != f"{known[4]}/tcp":
+                continue
+            for entry in entries:
+                if entry.get("HostIp") not in ("0.0.0.0", "127.0.0.1", ""):
+                    continue
+                try:
+                    port = int(entry["HostPort"])
+                except (ValueError, TypeError, KeyError):
+                    continue
+                if 0 < port < 65536 and port not in used_ports:
+                    ports.add(port)
+        for port in sorted(ports):
+            scheme = "http" if known else probe(port)
+            if scheme not in ("http", "https"):
+                continue
+            title, group, mark, accent = known[:4] if known else (
+                name, "Tools", name[:2].upper(), "blue")
+            results.append({"id": "docker:" + key, "discovery_key": key,
+                            "container_name": name, "name": title,
+                            "url": f"{scheme}://{{host}}:{port}", "group": group,
+                            "mark": mark, "accent": accent, "widget": True})
+            identities.add(key)
+            used_ports.add(port)
+            break
+    return results
+
+
+def discover_dashboard_apps(config, include_ignored=False):
+    if not _discovery_local(config):
+        return []
+    _io_socket()  # Refuse remote Docker contexts.
+    ids = _io_docker("ps", "-q").split()
+    if not ids:
+        return []
+    items = json.loads(_io_docker("inspect", *ids))
+    return discovery_candidates(config, items, include_ignored=include_ignored)

@@ -1,11 +1,16 @@
 """Release metadata. Add CHANGELOG notes and bump VERSION before publishing."""
-VERSION = "0.5.14"
+VERSION = "0.5.15"
 REPOSITORY = "Medfordj88/media-dock"
 RELEASE_ASSET = "media-dock-linux.zip"
 
 
 # User-facing notes shipped with every release, including offline OTA updates.
 CHANGELOG = {
+    "0.5.15": (
+        "Discover locally published Docker web apps on launch and during dashboard refreshes.",
+        "Approve, defer or ignore new app suggestions; existing launchers stay unchanged.",
+        "Added a Games category and automatic ROMarr and RomM launcher suggestions.",
+    ),
     "0.5.14": (
         "Shortened the shared VPN network indicator to prevent qBittorrent name and address clipping.",
         "Reduced metrics panel width while preserving full readings in tooltips.",

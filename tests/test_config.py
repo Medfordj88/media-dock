@@ -68,3 +68,52 @@ class WidgetTests(unittest.TestCase):
         shown = widget_services(config)
         self.assertEqual(len(shown), len(config['services']) - 1)
         self.assertNotIn(config['services'][0]['id'], [s['id'] for s in shown])
+
+
+class DiscoveryTests(unittest.TestCase):
+    @staticmethod
+    def container(name, port, hostport, running=True):
+        return {
+            "Name": "/" + name,
+            "Config": {"Labels": {"com.docker.compose.project": "media-stack",
+                                  "com.docker.compose.service": name}},
+            "State": {"Running": running},
+            "NetworkSettings": {"Ports": {str(port) + "/tcp": [
+                {"HostIp": "0.0.0.0", "HostPort": str(hostport)},
+                {"HostIp": "::", "HostPort": str(hostport)}]}},
+        }
+
+    def test_game_apps_and_infrastructure(self):
+        from config import discovery_candidates
+        containers = [self.container("romarr", 6868, 6868),
+                      self.container("romm", 8080, 8095),
+                      self.container("romm-db", 3306, 3306),
+                      self.container("radarr", 7878, 7878)]
+        config = default_config()
+        candidates = discovery_candidates(config, containers, probe=lambda p: "http")
+        self.assertEqual([s["name"] for s in candidates], ["ROMarr", "RomM"])
+        self.assertEqual(candidates[1]["url"], "http://{host}:8095")
+        self.assertEqual(candidates[0]["group"], "Games")
+        self.assertEqual(len(config["services"]), 12)
+
+    def test_ignored_and_existing(self):
+        from config import discovery_candidates
+        config = default_config()
+        items = [self.container("romarr", 6868, 6868), self.container("romm", 8080, 8095)]
+        config["discovery_ignored"] = ["media-stack/romarr"]
+        candidates = discovery_candidates(config, items)
+        self.assertEqual(len(candidates), 1)
+        config["services"].extend(candidates)
+        self.assertEqual(discovery_candidates(config, items), [])
+        self.assertEqual([s["name"] for s in discovery_candidates(config, items, include_ignored=True)], ["ROMarr"])
+
+    def test_unknown_http_and_remote(self):
+        from config import discovery_candidates
+        config = default_config()
+        items = [self.container("newapp", 80, 7777),
+                 self.container("nonweb", 22, 2222),
+                 self.container("stopped", 80, 7778, running=False)]
+        found = discovery_candidates(config, items, probe=lambda p: "http" if p == 7777 else None)
+        self.assertEqual([s["name"] for s in found], ["newapp"])
+        config["server_host"] = "remote.invalid"
+        self.assertEqual(discovery_candidates(config, items, probe=lambda p: "http"), [])
