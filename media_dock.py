@@ -31,7 +31,7 @@ except (ImportError, ValueError) as exc:
         f"Details: {exc}"
     )
 
-from config import combine_shortcuts, discover_volumes, validate_folder_path
+from config import combine_shortcuts, discover_volumes, validate_folder_path, sample_service_io
 
 from config import (
     ACCENTS, APP_NAME, CONFIG_FILE, GROUPS, load_config, resolve_url,
@@ -78,6 +78,8 @@ checkbutton.wallpaper-autostart check { background: #283951; border: 1px solid #
 .card-title { color: #ffffff; font-size: 16px; font-weight: 700; }
 .card-url { color: #c4d0e0; font-size: 12px; }
 .card-group { color: #93b8e7; font-size: 11px; font-weight: 650; }
+.card-io { color: #c6d7ed; font-size: 11px; }
+.card-io-panel { background: #152132; border-radius: 7px; padding: 5px 7px; }
 .badge { border-radius: 10px; min-width: 38px; min-height: 38px; font-weight: 800; font-size: 15px; }
 .badge-orange { color: #ffd79e; background: #5b3b26; }
 .badge-coral { color: #ffd3c6; background: #59313a; }
@@ -155,6 +157,10 @@ class MediaDock:
         self.status_summary = None
         self.status_widgets = {}
         self.statuses = {}
+        self.io_widgets = {}
+        self.io_values = {}
+        self.io_baseline = {}
+        self.io_active = False
         self.update_button = None
         self.update_check_active = False
         self.docker_update_panel = None
@@ -308,6 +314,8 @@ class MediaDock:
         self.refresh_statuses()
         self.refresh_drives()
         GLib.timeout_add_seconds(60, self.periodic_refresh)
+        self.refresh_service_io()
+        GLib.timeout_add_seconds(5, self.refresh_service_io)
         self.window.present()
         GLib.timeout_add_seconds(3, self.auto_check_updates)
 
@@ -476,6 +484,7 @@ class MediaDock:
         while child := self.groups_box.get_first_child():
             self.groups_box.remove(child)
         self.status_widgets = {}
+        self.io_widgets = {}
         query = self.search.get_text().casefold().strip() if self.search else ""
         services = [s for s in self.config["services"] if query in (
             s["name"] + " " + s.get("group", "") + " " + self.service_url(s)
@@ -723,7 +732,7 @@ class MediaDock:
         sid = service["id"]
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=9)
         card.add_css_class("service-card")
-        card.set_size_request(218, 121)
+        card.set_size_request(218, 165)
         top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         mark = label(str(service.get("mark") or service["name"][:2]).upper(), "badge", 0.5)
         accent = str(service.get("accent", "blue"))
@@ -748,6 +757,18 @@ class MediaDock:
         top.append(info)
         card.append(top)
 
+        metrics = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        metrics.add_css_class("card-io-panel")
+        network = label("Net: —", "card-io")
+        disk = label("Disk: —", "card-io")
+        for metric in (network, disk):
+            metric.set_ellipsize(Pango.EllipsizeMode.END)
+            metric.set_max_width_chars(38)
+            metrics.append(metric)
+        self.io_widgets[sid] = (network, disk)
+        self.set_service_io_labels(sid)
+        card.append(metrics)
+
         footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         footer.set_valign(Gtk.Align.END)
         status = label("● Checking", "status")
@@ -769,6 +790,44 @@ class MediaDock:
         footer.append(open_btn)
         card.append(footer)
         return card
+
+    def set_service_io_labels(self, sid):
+        widgets = self.io_widgets.get(sid)
+        if not widgets:
+            return
+        network, disk, tooltip = self.io_values.get(
+            sid, ("Net: —", "Disk: —", "Waiting for two Docker samples."))
+        for widget, value in zip(widgets, (network, disk)):
+            widget.set_text(value)
+            widget.set_tooltip_text(value + "\n" + tooltip)
+
+    def refresh_service_io(self):
+        if self.io_active:
+            return True
+        self.io_active = True
+        config = copy.deepcopy(self.config)
+        try:
+            future = self.executor.submit(sample_service_io, config, self.io_baseline)
+        except RuntimeError:
+            self.io_active = False
+            return False
+        future.add_done_callback(lambda f: GLib.idle_add(self.service_io_done, f, config))
+        return True
+
+    def service_io_done(self, future, sampled_config):
+        self.io_active = False
+        if self.config != sampled_config:
+            self.io_baseline = {}
+            self.io_values = {}
+        else:
+            try:
+                self.io_values, self.io_baseline = future.result()
+            except Exception as exc:
+                self.io_values, self.io_baseline = {}, {}
+                print(f"Media Dock I/O sampling failed: {exc}", file=sys.stderr)
+        for sid in self.io_widgets:
+            self.set_service_io_labels(sid)
+        return False
 
     def set_status_label(self, widget, state):
         widget.remove_css_class("status-up")
