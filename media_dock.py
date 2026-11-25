@@ -844,7 +844,7 @@ class MediaDock:
         metrics = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         metrics.set_valign(Gtk.Align.CENTER)
         metrics.set_halign(Gtk.Align.END)
-        metrics.set_size_request(142, -1)
+        metrics.set_size_request(132, -1)
         metrics.add_css_class("card-io-panel")
         network = label("Net: —", "card-io")
         disk = label("Disk: —", "card-io")
@@ -853,7 +853,7 @@ class MediaDock:
             # minimum width or wrap a unit onto a separate line.
             metric.set_ellipsize(Pango.EllipsizeMode.END)
             metric.set_width_chars(0)
-            metric.set_max_width_chars(26)
+            metric.set_max_width_chars(20)
             metrics.append(metric)
         self.io_widgets[sid] = (network, disk)
         self.set_service_io_labels(sid)
@@ -889,7 +889,10 @@ class MediaDock:
         network, disk, tooltip = self.io_values.get(
             sid, ("Net: —", "Disk: —", "Waiting for two Docker samples."))
         for widget, value in zip(widgets, (network, disk)):
-            widget.set_text(value)
+            # Keep the shared-network indicator compact; the full explanation
+            # and unabridged rate remain available on hover.
+            display = value.replace("Net shared:", "Net*:", 1) if value.startswith("Net shared:") else value
+            widget.set_text(display)
             widget.set_tooltip_text(value + "\n" + tooltip)
 
     def refresh_service_io(self):
