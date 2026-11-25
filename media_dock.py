@@ -327,6 +327,7 @@ class MediaDock:
         GLib.timeout_add_seconds(5, self.refresh_service_io)
         self.window.present()
         GLib.timeout_add_seconds(3, self.auto_check_updates)
+        GLib.timeout_add_seconds(24 * 60 * 60, self.daily_check_updates)
 
     def launch_tool(self, filename: str, *arguments: str):
         script = Path(__file__).with_name(filename)
@@ -355,6 +356,11 @@ class MediaDock:
         """Check once on every fresh launch without blocking the GTK event loop."""
         self.check_updates(manual=False)
         return False
+
+    def daily_check_updates(self):
+        """Check for new releases every 24 hours while the launcher runs."""
+        self.check_updates(manual=False)
+        return True
 
     def check_updates(self, manual=False):
         if self.update_check_active or self.update_install_active:
