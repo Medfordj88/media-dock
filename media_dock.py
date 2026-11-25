@@ -163,6 +163,8 @@ class MediaDock:
         self.io_active = False
         self.update_button = None
         self.update_check_active = False
+        self.update_install_active = False
+        self.restart_requested = False
         self.docker_update_panel = None
         self.automation_center = None
         self.drive_volumes = []
@@ -172,7 +174,14 @@ class MediaDock:
         self.drives_last_checked = 0
 
     def run(self, argv):
-        return self.app.run(argv)
+        status = self.app.run(argv)
+        if self.restart_requested:
+            # Release GTK's single-instance registration before starting the
+            # newly installed code. exec replaces this process, not the host.
+            self.executor.shutdown(wait=False, cancel_futures=True)
+            script = str(Path(__file__).resolve())
+            os.execv(sys.executable, [sys.executable, script, *argv[1:]])
+        return status
 
     def activate(self, app):
         if self.window:
@@ -360,7 +369,7 @@ class MediaDock:
         return False
 
     def check_updates(self, manual=False):
-        if self.update_check_active:
+        if self.update_check_active or self.update_install_active:
             return
         self.update_check_active = True
         if self.update_button:
@@ -413,6 +422,13 @@ class MediaDock:
         return False
 
     def install_update(self):
+        if self.update_install_active:
+            return
+        if self.restart_blocked():
+            self.show_update_message("Update postponed",
+                                     "Finish the active Docker or automation operation before updating Media Dock.")
+            return
+        self.update_install_active = True
         if self.update_button:
             self.update_button.set_sensitive(False)
             self.update_button.set_label("Updating…")
@@ -426,6 +442,7 @@ class MediaDock:
         future.add_done_callback(lambda f: GLib.idle_add(self.show_install_result, f))
 
     def show_install_result(self, future):
+        self.update_install_active = False
         if self.update_button:
             self.update_button.set_sensitive(True)
             self.update_button.set_label("Check updates")
@@ -433,10 +450,30 @@ class MediaDock:
             result = future.result()
             if result.returncode:
                 self.show_update_message("Update failed", result.stderr.strip() or "Check the updater output.")
+            elif "Media Dock updated to " in result.stdout:
+                if self.restart_blocked():
+                    self.show_update_message("Update installed",
+                                             "Media Dock will restart once the active operation finishes.")
+                    GLib.timeout_add_seconds(2, self.restart_when_idle)
+                else:
+                    self.restart_when_idle()
             else:
-                self.show_update_message("Update installed", "Restart Media Dock and the widget to use the new version.\n" + result.stdout.strip())
+                self.show_update_message("Up to date", result.stdout.strip() or "No new version was installed.")
         except Exception as exc:
             self.show_update_message("Update failed", str(exc))
+        return False
+
+    def restart_blocked(self):
+        docker = self.docker_update_panel
+        automation = self.automation_center
+        return bool((docker and not docker.closed and docker.running)
+                    or (automation and not automation.closed and automation.busy))
+
+    def restart_when_idle(self):
+        if self.restart_blocked():
+            return True
+        self.restart_requested = True
+        self.app.quit()
         return False
 
     def show_update_message(self, heading, message):
