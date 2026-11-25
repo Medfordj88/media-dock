@@ -62,7 +62,10 @@ button.media-action { min-height: 42px; padding: 8px 13px; border-radius: 10px; 
 button.media-action label { color: #ffffff; }
 button.media-action:hover { background: #41628b; border-color: #98b7d9; }
 button.media-action:focus-visible { outline: 2px solid #a4c7ff; outline-offset: 2px; }
-button.media-action.compact-update { min-height: 26px; padding: 4px 10px; font-size: 12px; border-radius: 9px; }
+popover.media-menu > contents { background: #1d293b; color: #f5f7fc; border: 1px solid #4d607e; border-radius: 12px; padding: 6px; }
+popover.media-menu button { background: transparent; color: #f5f7fc; border: none; border-radius: 7px; padding: 7px 10px; min-height: 24px; }
+popover.media-menu button:hover, popover.media-menu button:focus-visible { background: #3b526e; }
+popover.media-menu button:disabled { opacity: 0.55; }
 checkbutton.wallpaper-autostart { color: #f5f7ff; font-size: 13px; }
 checkbutton.wallpaper-autostart label { color: #f5f7ff; }
 checkbutton.wallpaper-autostart check { background: #283951; border: 1px solid #a2b5d1; }
@@ -187,22 +190,41 @@ class MediaDock:
         header_title.append(label("Home media stack", "subbrand"))
         header.set_title_widget(header_title)
 
-        # Keep the header lean; long actions live in a high-contrast toolbar
-        # that can wrap instead of being clipped by GNOME's title buttons.
-        refresh = Gtk.Button.new_from_icon_name("view-refresh-symbolic")
-        refresh.set_tooltip_text("Refresh service reachability")
-        refresh.connect("clicked", lambda _: self.refresh_statuses())
-        header.pack_end(refresh)
+        menu = Gtk.MenuButton()
+        menu.set_icon_name("open-menu-symbolic")
+        menu.set_tooltip_text("Media Dock menu")
+        popover = Gtk.Popover()
+        popover.add_css_class("media-menu")
+        menu_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
 
-        settings = Gtk.Button.new_from_icon_name("emblem-system-symbolic")
-        settings.set_tooltip_text("Server settings")
-        settings.connect("clicked", lambda _: self.edit_server())
-        header.pack_end(settings)
+        def menu_action(title, handler):
+            button = Gtk.Button(label=title)
 
-        add_btn = Gtk.Button.new_from_icon_name("list-add-symbolic")
-        add_btn.set_tooltip_text("Add a launcher")
-        add_btn.connect("clicked", lambda _: self.edit_service())
-        header.pack_end(add_btn)
+            def clicked(_button):
+                popover.popdown()
+                handler()
+
+            button.connect("clicked", clicked)
+            menu_box.append(button)
+
+        menu_action("Add a launcher", self.edit_service)
+        menu_action("Server settings", self.edit_server)
+        menu_action("Refresh services", self.refresh_statuses)
+        menu_box.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
+        # Keep a regular Gtk.Button so the updater can change its label and
+        # sensitivity while checking or installing.
+        self.update_button = Gtk.Button(label="Check updates")
+        self.update_button.set_tooltip_text("Check GitHub Releases for a verified update")
+
+        def check_from_menu(_button):
+            popover.popdown()
+            self.check_updates(manual=True)
+
+        self.update_button.connect("clicked", check_from_menu)
+        menu_box.append(self.update_button)
+        popover.set_child(menu_box)
+        menu.set_popover(popover)
+        header.pack_end(menu)
         self.window.set_titlebar(header)
 
         toolbar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=11)
@@ -223,18 +245,9 @@ class MediaDock:
         text.append(subtitle)
         intro.append(text)
 
-        status_actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-        status_actions.set_halign(Gtk.Align.END)
-        self.update_button = Gtk.Button(label="Check updates")
-        self.update_button.add_css_class("media-action")
-        self.update_button.add_css_class("compact-update")
-        self.update_button.set_valign(Gtk.Align.CENTER)
-        self.update_button.set_tooltip_text("Check GitHub Releases for a verified update")
-        self.update_button.connect("clicked", lambda _: self.check_updates(manual=True))
-        status_actions.append(self.update_button)
         self.status_summary = label("Checking services…", "pill")
-        status_actions.append(self.status_summary)
-        intro.append(status_actions)
+        self.status_summary.set_halign(Gtk.Align.END)
+        intro.append(self.status_summary)
         toolbar.append(intro)
 
         actions = Gtk.FlowBox()
