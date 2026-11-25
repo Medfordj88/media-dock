@@ -32,7 +32,7 @@ except (ImportError, ValueError) as exc:
     )
 
 from config import combine_shortcuts, discover_volumes, validate_folder_path, sample_service_io
-from version import VERSION
+from version import VERSION, changes_between
 
 from config import (
     ACCENTS, APP_NAME, CONFIG_FILE, GROUPS, load_config, resolve_url,
@@ -489,11 +489,34 @@ class MediaDock:
         except (OSError, UnicodeError) as exc:
             print(f"Could not read update confirmation: {exc}", file=sys.stderr)
         if previous and previous != VERSION:
-            self.show_update_message(
+            dialog, content = self.create_dialog(
                 "Update installed",
-                f"Media Dock has successfully updated and restarted.\n\n"
-                f"Previous version: {previous}\nInstalled version: {VERSION}",
+                f"Media Dock has successfully updated and restarted.\n"
+                f"Previous version: {previous}    Installed version: {VERSION}",
+                560,
             )
+            content.append(label("What's new", "section-title"))
+            scroll = Gtk.ScrolledWindow()
+            scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+            scroll.set_max_content_height(320)
+            scroll.set_propagate_natural_height(True)
+            notes = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+            releases = changes_between(previous, VERSION)
+            for release, changes in releases:
+                notes.append(label(f"v{release}", "section-title"))
+                for change in changes:
+                    item = label("• " + change, "form-help")
+                    item.set_wrap(True)
+                    notes.append(item)
+            if not releases:
+                notes.append(label("No detailed release notes available.", "form-help"))
+            scroll.set_child(notes)
+            content.append(scroll)
+            close = Gtk.Button(label="OK")
+            close.set_halign(Gtk.Align.END)
+            close.connect("clicked", lambda _: dialog.close())
+            content.append(close)
+            dialog.present()
         return False
 
     def show_update_message(self, heading, message):
