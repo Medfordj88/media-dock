@@ -1,11 +1,15 @@
 """Release metadata. Add CHANGELOG notes and bump VERSION before publishing."""
-VERSION = "0.5.13"
+VERSION = "0.5.14"
 REPOSITORY = "Medfordj88/media-dock"
 RELEASE_ASSET = "media-dock-linux.zip"
 
 
 # User-facing notes shipped with every release, including offline OTA updates.
 CHANGELOG = {
+    "0.5.14": (
+        "Shortened the shared VPN network indicator to prevent qBittorrent name and address clipping.",
+        "Reduced metrics panel width while preserving full readings in tooltips.",
+    ),
     "0.5.13": (
         "Restored three service cards per row with equal column widths.",
         "Constrained live usage labels so readings cannot expand cards or wrap units.",
