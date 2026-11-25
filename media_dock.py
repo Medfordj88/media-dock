@@ -80,7 +80,7 @@ checkbutton.wallpaper-autostart check { background: #283951; border: 1px solid #
 .card-url { color: #c4d0e0; font-size: 12px; }
 .card-group { color: #93b8e7; font-size: 11px; font-weight: 650; }
 .card-io { color: #c6d7ed; font-size: 11px; }
-.card-io-panel { background: #152132; border-radius: 7px; padding: 5px 7px; }
+.card-io-panel { background: #152132; border-radius: 7px; padding: 4px 6px; }
 .badge { border-radius: 10px; min-width: 38px; min-height: 38px; font-weight: 800; font-size: 15px; }
 .badge-orange { color: #ffd79e; background: #5b3b26; }
 .badge-coral { color: #ffd3c6; background: #59313a; }
@@ -812,7 +812,7 @@ class MediaDock:
         sid = service["id"]
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=9)
         card.add_css_class("service-card")
-        card.set_size_request(218, 165)
+        card.set_size_request(218, 121)
         top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         mark = label(str(service.get("mark") or service["name"][:2]).upper(), "badge", 0.5)
         accent = str(service.get("accent", "blue"))
@@ -835,19 +835,23 @@ class MediaDock:
         info.append(url_label)
         info.append(label(service.get("group", "Tools"), "card-group"))
         top.append(info)
-        card.append(top)
 
         metrics = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        metrics.set_valign(Gtk.Align.CENTER)
+        metrics.set_halign(Gtk.Align.END)
         metrics.add_css_class("card-io-panel")
         network = label("Net: —", "card-io")
         disk = label("Disk: —", "card-io")
         for metric in (network, disk):
-            metric.set_ellipsize(Pango.EllipsizeMode.END)
-            metric.set_max_width_chars(38)
+            metric.set_wrap(True)
+            metric.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+            metric.set_width_chars(17)
+            metric.set_max_width_chars(24)
             metrics.append(metric)
         self.io_widgets[sid] = (network, disk)
         self.set_service_io_labels(sid)
-        card.append(metrics)
+        top.append(metrics)
+        card.append(top)
 
         footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         footer.set_valign(Gtk.Align.END)
