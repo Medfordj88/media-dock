@@ -1,11 +1,15 @@
 """Release metadata. Add CHANGELOG notes and bump VERSION before publishing."""
-VERSION = "0.5.12"
+VERSION = "0.5.13"
 REPOSITORY = "Medfordj88/media-dock"
 RELEASE_ASSET = "media-dock-linux.zip"
 
 
 # User-facing notes shipped with every release, including offline OTA updates.
 CHANGELOG = {
+    "0.5.13": (
+        "Restored three service cards per row with equal column widths.",
+        "Constrained live usage labels so readings cannot expand cards or wrap units.",
+    ),
     "0.5.12": (
         "Moved live network and disk readings into the upper-right of service cards.",
         "Restored compact service cards to fit more launchers on screen.",
