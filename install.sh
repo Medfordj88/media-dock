@@ -6,6 +6,11 @@ DESKTOP_DIR="$HOME/.local/share/applications"
 # Upgrades should never try to install OS packages silently or prompt for sudo.
 SKIP_DEPS=false
 if [[ "${1:-}" == "--no-deps" ]]; then SKIP_DEPS=true; fi
+# Record the previous installed version before replacing its files.
+previous_version=""
+if [[ "$SKIP_DEPS" == true && -f "$INSTALL_DIR/version.py" ]]; then
+  previous_version="$(sed -n 's/^VERSION = "\([^"]*\)"$/\1/p' "$INSTALL_DIR/version.py")"
+fi
 if [[ "$SKIP_DEPS" == false ]] && ! /usr/bin/python3 -c 'import gi; gi.require_version("Gtk", "4.0"); from gi.repository import Gtk' >/dev/null 2>&1; then
   echo "GTK4 Python bindings are missing. Installing packages for Zorin/Ubuntu..."
   if command -v apt-get >/dev/null 2>&1; then
@@ -105,6 +110,14 @@ if [ -f "$HOME/.config/autostart/media-dock-widget.desktop" ]; then
 fi
 if command -v update-desktop-database >/dev/null 2>&1; then
   update-desktop-database "$DESKTOP_DIR" || true
+fi
+# A successful upgrade can be acknowledged by the new launcher even when
+# the previous launcher did not pass a restart confirmation environment flag.
+if [[ -n "$previous_version" ]]; then
+  installed_version="$(sed -n 's/^VERSION = "\([^"]*\)"$/\1/p' "$INSTALL_DIR/version.py")"
+  if [[ -n "$installed_version" && "$previous_version" != "$installed_version" ]]; then
+    (umask 077; printf '%s\n%s\n' "$previous_version" "$installed_version" > "$INSTALL_DIR/.update-complete") || true
+  fi
 fi
 printf '\nInstalled Media Dock, Stack Flow and two desktop widget modes.\n'
 printf 'Wallpaper: gtk-launch media-dock-wallpaper\n'
