@@ -32,6 +32,7 @@ except (ImportError, ValueError) as exc:
     )
 
 from config import combine_shortcuts, discover_volumes, validate_folder_path, sample_service_io
+from version import VERSION
 
 from config import (
     ACCENTS, APP_NAME, CONFIG_FILE, GROUPS, load_config, resolve_url,
@@ -165,6 +166,7 @@ class MediaDock:
         self.update_check_active = False
         self.update_install_active = False
         self.restart_requested = False
+        self.updated_from = os.environ.pop("MEDIA_DOCK_UPDATED_FROM", "")
         self.docker_update_panel = None
         self.automation_center = None
         self.drive_volumes = []
@@ -180,7 +182,9 @@ class MediaDock:
             # newly installed code. exec replaces this process, not the host.
             self.executor.shutdown(wait=False, cancel_futures=True)
             script = str(Path(__file__).resolve())
-            os.execv(sys.executable, [sys.executable, script, *argv[1:]])
+            env = os.environ.copy()
+            env["MEDIA_DOCK_UPDATED_FROM"] = VERSION
+            os.execve(sys.executable, [sys.executable, script, *argv[1:]], env)
         return status
 
     def activate(self, app):
@@ -326,6 +330,8 @@ class MediaDock:
         self.refresh_service_io()
         GLib.timeout_add_seconds(5, self.refresh_service_io)
         self.window.present()
+        if self.updated_from:
+            GLib.idle_add(self.show_restart_confirmation)
         GLib.timeout_add_seconds(3, self.auto_check_updates)
         GLib.timeout_add_seconds(24 * 60 * 60, self.daily_check_updates)
 
@@ -468,6 +474,17 @@ class MediaDock:
             return True
         self.restart_requested = True
         self.app.quit()
+        return False
+
+    def show_restart_confirmation(self):
+        previous = self.updated_from
+        self.updated_from = ""
+        if previous and previous != VERSION:
+            self.show_update_message(
+                "Update installed",
+                f"Media Dock has successfully updated and restarted.\n\n"
+                f"Previous version: {previous}\nInstalled version: {VERSION}",
+            )
         return False
 
     def show_update_message(self, heading, message):
