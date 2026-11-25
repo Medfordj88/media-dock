@@ -208,7 +208,7 @@ class MediaDock:
             menu_box.append(button)
 
         menu_action("Add a launcher", self.edit_service)
-        menu_action("Server settings", self.edit_server)
+        menu_action("Settings", self.edit_server)
         menu_action("Refresh services", self.refresh_statuses)
         menu_box.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
         # Keep a regular Gtk.Button so the updater can change its label and
@@ -272,12 +272,6 @@ class MediaDock:
         action("Wallpaper widget", "Start the Conky wallpaper monitor", lambda _: self.launch_tool("wallpaper_widget.py", "--start"))
         action("Docker updates", "Check and update Docker containers with live progress", lambda _: self.open_docker_updates())
         action("Automation center", "Monitor and manage discovered scripts and services", lambda _: self.open_automation_center())
-        autostart = Gtk.CheckButton(label="Wallpaper at login")
-        autostart.add_css_class("wallpaper-autostart")
-        autostart.set_tooltip_text("Start the Conky wallpaper panel after login")
-        autostart.set_active((Path.home() / ".config/autostart/media-dock-wallpaper.desktop").exists())
-        autostart.connect("toggled", self.toggle_wallpaper_autostart)
-        actions.append(autostart)
         toolbar.append(actions)
 
         self.search = Gtk.SearchEntry()
@@ -449,7 +443,12 @@ class MediaDock:
                 AUTOSTART.unlink(missing_ok=True)
         except OSError as exc:
             print(f"Could not change wallpaper autostart: {exc}", file=sys.stderr)
-            button.set_active(not button.get_active())
+            button.handler_block_by_func(self.toggle_wallpaper_autostart)
+            try:
+                button.set_active(AUTOSTART.exists())
+            finally:
+                button.handler_unblock_by_func(self.toggle_wallpaper_autostart)
+            self.show_update_message("Wallpaper at login", f"Could not change autostart: {exc}")
 
     def on_close(self, _window):
         self.executor.shutdown(wait=False, cancel_futures=True)
@@ -843,7 +842,7 @@ class MediaDock:
 
     def edit_server(self):
         dialog, main = self.create_dialog(
-            "Server settings",
+            "Settings",
             "Enter 127.0.0.1 when using this app on your Zorin server. "
             "For another computer, enter the server's LAN IP or hostname. "
             "Every launcher containing {host} updates automatically.",
@@ -851,6 +850,18 @@ class MediaDock:
         host_entry = self.add_field(main, "Server hostname or IP", self.config["server_host"], "192.168.0.113")
         vpn_entry = self.add_field(main, "Gluetun Docker container name", self.config.get("vpn_container", "gluetun"), "gluetun")
         torrent_entry = self.add_field(main, "qBittorrent Docker container name", self.config.get("torrent_container", "qbittorrent"), "qbittorrent")
+
+        main.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
+        main.append(label("Wallpaper widget", "section-title"))
+        from wallpaper_widget import AUTOSTART
+        autostart = Gtk.CheckButton(label="Wallpaper at login")
+        autostart.add_css_class("wallpaper-autostart")
+        autostart.set_tooltip_text("Start the Conky wallpaper panel after login")
+        autostart.set_active(AUTOSTART.exists())
+        autostart.connect("toggled", self.toggle_wallpaper_autostart)
+        main.append(autostart)
+        main.append(label("This preference takes effect immediately.", "form-help"))
+
         error = label("", "error-text")
         error.set_visible(False)
         main.append(error)
