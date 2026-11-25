@@ -330,8 +330,7 @@ class MediaDock:
         self.refresh_service_io()
         GLib.timeout_add_seconds(5, self.refresh_service_io)
         self.window.present()
-        if self.updated_from:
-            GLib.idle_add(self.show_restart_confirmation)
+        GLib.idle_add(self.show_restart_confirmation)
         GLib.timeout_add_seconds(3, self.auto_check_updates)
         GLib.timeout_add_seconds(24 * 60 * 60, self.daily_check_updates)
 
@@ -479,6 +478,16 @@ class MediaDock:
     def show_restart_confirmation(self):
         previous = self.updated_from
         self.updated_from = ""
+        marker = Path(__file__).resolve().with_name(".update-complete")
+        try:
+            versions = marker.read_text(encoding="utf-8").splitlines()
+            marker.unlink()
+            if len(versions) == 2 and versions[1] == VERSION:
+                previous = versions[0]
+        except FileNotFoundError:
+            pass
+        except (OSError, UnicodeError) as exc:
+            print(f"Could not read update confirmation: {exc}", file=sys.stderr)
         if previous and previous != VERSION:
             self.show_update_message(
                 "Update installed",
