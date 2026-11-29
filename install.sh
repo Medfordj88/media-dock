@@ -119,6 +119,10 @@ if [[ -n "$previous_version" ]]; then
     (umask 077; printf '%s\n%s\n' "$previous_version" "$installed_version" > "$INSTALL_DIR/.update-complete") || true
   fi
 fi
+# Refresh a running opt-in bridge after OTA upgrades, without enabling it by default.
+if systemctl --user is-active --quiet media-dock-chatgpt-bridge.service 2>/dev/null; then
+  systemctl --user restart media-dock-chatgpt-bridge.service || true
+fi
 printf '\nInstalled Media Dock, Stack Flow and two desktop widget modes.\n'
 printf 'Wallpaper: gtk-launch media-dock-wallpaper\n'
 printf 'Stack Flow: gtk-launch media-dock-stack-flow\n'

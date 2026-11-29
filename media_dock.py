@@ -1142,6 +1142,15 @@ class MediaDock:
         main.append(autostart)
         main.append(label("This preference takes effect immediately.", "form-help"))
 
+        main.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
+        main.append(label("ChatGPT integration", "section-title"))
+        bridge = Gtk.Button(label="Configure ChatGPT / Seerr bridge")
+        def open_bridge(_):
+            dialog.close()
+            self.edit_chatgpt_bridge()
+        bridge.connect("clicked", open_bridge)
+        main.append(bridge)
+
         error = label("", "error-text")
         error.set_visible(False)
         main.append(error)
@@ -1175,6 +1184,72 @@ class MediaDock:
             self.config = updated
             self.render_services()
             self.refresh_statuses()
+            dialog.close()
+
+        save.connect("clicked", do_save)
+        dialog.present()
+
+    def edit_chatgpt_bridge(self):
+        from config import bridge_load, bridge_validate, bridge_save, bridge_systemd, BRIDGE_UNIT
+        dialog, main = self.create_dialog(
+            "ChatGPT integration",
+            "Connect a private Requests sheet to local Seerr. Only rows marked queued are processed. "
+            "Credentials stay on this computer. Keep the queue append-only while enabled.", width=520)
+        try:
+            settings = bridge_load()
+        except (ValueError, OSError):
+            settings = {"sheet_id": "", "credentials": "", "api_key": "", "interval": 15, "enabled": False}
+        sheet = self.add_field(main, "Google spreadsheet ID", str(settings.get("sheet_id", "")))
+        cred = self.add_field(main, "Service account JSON file", str(settings.get("credentials", "")),
+                              "~/.config/media-dock/google-service-account.json")
+        key = self.add_field(main, "Local Seerr API key", str(settings.get("api_key", "")))
+        key.set_visibility(False)
+        interval = self.add_field(main, "Polling interval (seconds)", str(settings.get("interval", 15)))
+        enabled = Gtk.CheckButton(label="Enable background request processing")
+        enabled.set_active(bool(settings.get("enabled")))
+        main.append(enabled)
+        error = label("", "form-help")
+        error.set_wrap(True)
+        main.append(error)
+        try:
+            state = subprocess.run(["systemctl", "--user", "is-active", BRIDGE_UNIT],
+                                   capture_output=True, text=True, timeout=3).stdout.strip()
+            error.set_text("Background service: " + (state or "not installed"))
+        except (OSError, subprocess.TimeoutExpired):
+            error.set_text("Background service status unavailable.")
+        buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        buttons.set_halign(Gtk.Align.END)
+        docs = Gtk.Button(label="Setup guide")
+        docs.connect("clicked", lambda _: webbrowser.open("https://github.com/Medfordj88/media-dock/blob/main/README.md#chatgpt-integration"))
+        buttons.append(docs)
+        save = Gtk.Button(label="Save")
+        save.add_css_class("suggested-action")
+        buttons.append(save)
+        main.append(buttons)
+
+        def do_save(_):
+            try:
+                updated = {"sheet_id": sheet.get_text().strip(),
+                           "credentials": cred.get_text().strip(),
+                           "api_key": key.get_text().strip(),
+                           "interval": int(interval.get_text()),
+                           "enabled": enabled.get_active()}
+                if updated["enabled"]:
+                    updated = bridge_validate(updated)
+                    from google.oauth2.service_account import Credentials
+                    from google.auth.transport.requests import AuthorizedSession
+                    Credentials.from_service_account_file(updated["credentials"])
+                bridge_save(updated)
+                bridge_systemd(updated["enabled"])
+            except ImportError:
+                error.set_text("Install python3-google-auth and python3-requests first; see setup guide.")
+                return
+            except ValueError as exc:
+                error.set_text(str(exc) if type(exc) is ValueError else "Invalid bridge settings.")
+                return
+            except (OSError, subprocess.SubprocessError):
+                error.set_text("Could not configure the service. Check systemd user service logs.")
+                return
             dialog.close()
 
         save.connect("clicked", do_save)

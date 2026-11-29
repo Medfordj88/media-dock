@@ -1,11 +1,15 @@
 """Release metadata. Add CHANGELOG notes and bump VERSION before publishing."""
-VERSION = "0.5.15"
+VERSION = "0.5.16"
 REPOSITORY = "Medfordj88/media-dock"
 RELEASE_ASSET = "media-dock-linux.zip"
 
 
 # User-facing notes shipped with every release, including offline OTA updates.
 CHANGELOG = {
+    "0.5.16": (
+        "Optional ChatGPT-to-Seerr integration using a private Google Sheets queue.",
+        "Background movie and TV request processing, exact matching and duplicate detection.",
+    ),
     "0.5.15": (
         "Discover locally published Docker web apps on launch and during dashboard refreshes.",
         "Approve, defer or ignore new app suggestions; existing launchers stay unchanged.",

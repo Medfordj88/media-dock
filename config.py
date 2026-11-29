@@ -566,3 +566,235 @@ def discover_dashboard_apps(config, include_ignored=False):
         return []
     items = json.loads(_io_docker("inspect", *ids))
     return discovery_candidates(config, items, include_ignored=include_ignored)
+
+
+
+# --- ChatGPT request bridge (kept in an OTA-compatible module) ---
+BRIDGE_CONFIG = CONFIG_FILE.parent / "chatgpt-bridge.json"
+BRIDGE_UNIT = "media-dock-chatgpt-bridge.service"
+BRIDGE_HEADERS = ["request_id", "type", "title", "year", "quality", "seasons",
+                  "status", "result"]
+BRIDGE_SCOPE = "https://www.googleapis.com/auth/spreadsheets"
+
+
+def bridge_load():
+    if not BRIDGE_CONFIG.exists():
+        return {"sheet_id": "", "credentials": "", "api_key": "",
+                "interval": 15, "enabled": False}
+    return json.loads(BRIDGE_CONFIG.read_text(encoding="utf-8"))
+
+
+def bridge_validate(settings):
+    import re
+    if not re.fullmatch(r"[A-Za-z0-9_-]{20,200}", settings["sheet_id"]):
+        raise ValueError("Enter the Google spreadsheet ID (not the full URL).")
+    key = settings["api_key"]
+    if not key or any(c.isspace() for c in key):
+        raise ValueError("Enter the Seerr API key.")
+    path = Path(settings["credentials"]).expanduser()
+    if not path.is_file() or path.stat().st_mode & 0o077:
+        raise ValueError("Service account JSON must exist and be private (chmod 600).")
+    if not 15 <= int(settings["interval"]) <= 3600:
+        raise ValueError("Polling interval must be 15–3600 seconds.")
+    return dict(settings, credentials=str(path.resolve()), interval=int(settings["interval"]))
+
+
+def bridge_save(settings):
+    BRIDGE_CONFIG.parent.mkdir(parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(dir=BRIDGE_CONFIG.parent, prefix=".bridge-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(settings, f, indent=2)
+        os.replace(name, BRIDGE_CONFIG)
+    finally:
+        if os.path.exists(name):
+            os.unlink(name)
+
+
+def bridge_systemd(enabled):
+    unit_dir = Path.home() / ".config/systemd/user"
+    unit_dir.mkdir(parents=True, exist_ok=True)
+    unit = unit_dir / BRIDGE_UNIT
+    if enabled:
+        unit.write_text(
+            "[Unit]\nDescription=Media Dock ChatGPT request bridge\n"
+            "[Service]\nType=simple\n"
+            "ExecStart=/usr/bin/python3 %h/.local/share/media-dock/config.py --chatgpt-bridge\n"
+            "Restart=on-failure\nRestartSec=15\nUMask=0077\nNoNewPrivileges=true\n"
+            "[Install]\nWantedBy=default.target\n", encoding="utf-8")
+        subprocess.run(["systemctl", "--user", "daemon-reload"], check=True, timeout=15)
+        subprocess.run(["systemctl", "--user", "enable", "--now", BRIDGE_UNIT], check=True, timeout=15)
+        subprocess.run(["systemctl", "--user", "restart", BRIDGE_UNIT], check=True, timeout=15)
+    elif unit.exists():
+        subprocess.run(["systemctl", "--user", "disable", "--now", BRIDGE_UNIT], check=True, timeout=15)
+
+
+class BridgeReview(ValueError):
+    """A queue row needs a human decision rather than automatic retries."""
+
+
+def bridge_normalize(title):
+    import unicodedata
+    text = unicodedata.normalize("NFKD", str(title)).casefold()
+    return "".join(c for c in text if c.isalnum())
+
+
+def bridge_match(results, kind, title, year):
+    target = bridge_normalize(title)
+    matches = {}
+    for item in results:
+        if item.get("mediaType") != kind:
+            continue
+        date = item.get("releaseDate" if kind == "movie" else "firstAirDate") or ""
+        names = [item.get("title"), item.get("originalTitle")] if kind == "movie" else [
+            item.get("name"), item.get("originalName")]
+        if str(date)[:4] == str(year) and any(bridge_normalize(n or "") == target for n in names):
+            if isinstance(item.get("id"), int):
+                matches[item["id"]] = item
+    if len(matches) != 1:
+        raise BridgeReview("No unique exact title/year match; verify title and year.")
+    return next(iter(matches.values()))
+
+
+def bridge_request(row, seerr):
+    """Accept only structured movie/TV requests; never execute queue content."""
+    rid, kind, title, year, quality, seasons, status, result = (list(row) + [""] * 8)[:8]
+    if not rid or kind not in ("movie", "tv") or not title or len(str(title)) > 250:
+        raise BridgeReview("Missing ID, title, or valid media type.")
+    if not str(year).isdigit() or not 1880 <= int(year) <= 2100:
+        raise BridgeReview("A four-digit release year is required.")
+    if quality not in ("", "standard", "4k"):
+        raise BridgeReview("Quality must be standard or 4k.")
+    if kind == "tv" and seasons != "all":
+        raise BridgeReview("This version supports TV requests for all seasons only.")
+    if kind == "movie" and seasons:
+        raise BridgeReview("Movie rows cannot specify seasons.")
+    four_k = quality == "4k"
+    from urllib.parse import urlencode
+    query = "/search?" + urlencode({"query": title, "page": 1})
+    first = seerr("GET", query)
+    pages = int(first.get("totalPages", 1))
+    if pages > 10:
+        raise BridgeReview("Too many search results; use a more specific title.")
+    items = list(first.get("results", []))
+    for page in range(2, pages + 1):
+        items.extend(seerr("GET", "/search?" + urlencode({"query": title, "page": page})).get("results", []))
+    match = bridge_match(items, kind, title, year)
+    details = seerr("GET", f"/{kind}/{match['id']}")
+    info = details.get("mediaInfo") or {}
+    state = info.get("status4k" if four_k else "status", 1)
+    if state == 5:
+        return "available", f"Already available (TMDB {match['id']})"
+    if state in (2, 3):
+        return "duplicate", f"Already pending or processing (TMDB {match['id']})"
+    if state == 4:
+        raise BridgeReview("Partially available; inspect missing seasons in Seerr.")
+    if state not in (1, 6, None):
+        raise BridgeReview("Unexpected Seerr media status.")
+    # A failed or declined request needs manual inspection, not repeated submissions.
+    existing = [x for x in info.get("requests", []) if bool(x.get("is4k")) == four_k]
+    if existing:
+        raise BridgeReview("Existing request history; inspect in Seerr before resubmitting.")
+    body = {"mediaType": kind, "mediaId": match["id"], "is4k": four_k}
+    if kind == "tv":
+        body["seasons"] = "all"
+    created = seerr("POST", "/request", body)
+    if not isinstance(created.get("id"), int):
+        raise RuntimeError("Seerr did not return a request ID")
+    return "submitted", f"Seerr request {created['id']} (TMDB {match['id']})"
+
+
+def bridge_seerr_client(key):
+    from urllib.request import Request, build_opener, HTTPRedirectHandler, ProxyHandler
+    class NoRedirect(HTTPRedirectHandler):
+        def redirect_request(self, *args, **kwargs):
+            return None
+    opener = build_opener(ProxyHandler({}), NoRedirect())
+    def call(method, path, payload=None):
+        data = json.dumps(payload).encode() if payload is not None else None
+        req = Request("http://127.0.0.1:5055/api/v1" + path, data=data,
+                      method=method, headers={"X-Api-Key": key, "Content-Type": "application/json"})
+        with opener.open(req, timeout=20) as response:
+            return json.load(response)
+    return call
+
+
+def bridge_poll(settings):
+    # Optional dependency: installed only when the integration is configured.
+    from google.oauth2.service_account import Credentials
+    from google.auth.transport.requests import AuthorizedSession
+    from urllib.parse import quote
+    from urllib.error import HTTPError
+    credentials = Credentials.from_service_account_file(settings["credentials"], scopes=[BRIDGE_SCOPE])
+    url = "https://sheets.googleapis.com/v4/spreadsheets/" + settings["sheet_id"] + "/values/"
+    seerr = bridge_seerr_client(settings["api_key"])
+    with AuthorizedSession(credentials) as session:
+        def read(range_name):
+            response = session.get(url + quote(range_name, safe=""), timeout=30)
+            response.raise_for_status()
+            return response.json().get("values", [])
+        def write(index, status, result):
+            response = session.put(url + quote(f"Requests!G{index}:H{index}", safe=""),
+                                   params={"valueInputOption": "RAW"},
+                                   json={"values": [[status, result]]}, timeout=30)
+            response.raise_for_status()
+        rows = read("Requests!A1:H")
+        if not rows or rows[0] != BRIDGE_HEADERS:
+            raise ValueError("Queue header mismatch; see bridge setup instructions.")
+        ids = [str(r[0]) for r in rows[1:] if r and r[0]]
+        for index, row in enumerate(rows[1:], 2):
+            row = (row + [""] * 8)[:8]
+            if row[6] != "queued":
+                continue
+            # Re-read immediately before any external mutation. Queue must be append-only.
+            current = read(f"Requests!A{index}:H{index}")
+            if not current or (current[0] + [""] * 8)[:8] != row:
+                continue
+            if ids.count(str(row[0])) != 1:
+                write(index, "review", "Missing or duplicated request ID.")
+                continue
+            # Claim before sending. A crash leaves a visible 'processing' row for
+            # manual reconciliation rather than blindly issuing a second request.
+            write(index, "processing", "Checking Seerr")
+            try:
+                status, detail = bridge_request(row, seerr)
+            except BridgeReview as exc:
+                status, detail = "review", str(exc)
+            except HTTPError as exc:
+                status, detail = "review", f"Seerr HTTP {exc.code}; check service before retrying."
+            except Exception:
+                status, detail = "review", "Request outcome uncertain; inspect Seerr before retrying."
+            # Never overwrite a moved/edited row.
+            current = read(f"Requests!A{index}:G{index}")
+            if current and (current[0] + [""] * 7)[:7] == row[:6] + ["processing"]:
+                write(index, status, detail)
+
+
+def bridge_run():
+    import time
+    import sys
+    import fcntl
+    BRIDGE_CONFIG.parent.mkdir(parents=True, exist_ok=True)
+    with (BRIDGE_CONFIG.parent / "chatgpt-bridge.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+        while True:
+            settings = bridge_load()
+            if not settings.get("enabled"):
+                return
+            try:
+                bridge_poll(bridge_validate(settings))
+                print("Media Dock bridge: queue checked", flush=True)
+            except Exception as exc:
+                # Do not log URLs, credentials, response bodies, or user queue data.
+                print("Media Dock bridge: " + type(exc).__name__ +
+                      "; check configuration and connection", file=sys.stderr, flush=True)
+            time.sleep(max(15, min(3600, int(settings.get("interval", 15)))))
+
+
+if __name__ == "__main__":
+    import sys
+    if sys.argv[1:] == ["--chatgpt-bridge"]:
+        bridge_run()
