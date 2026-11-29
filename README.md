@@ -350,3 +350,85 @@ requested. Recommendations alone should never trigger requests.
   Disable the bridge in Settings to stop processing; credentials are stored in
   private local files. Never commit them. Revoke the service account key and
   rotate the Seerr key if exposed.
+
+## Browser remote access
+
+Media Dock can launch native web dashboards through a named outbound Cloudflare
+Tunnel. Android, iOS, and desktop browsers use Cloudflare Access sign-in. Each
+service uses its own hostname so root-relative URLs, application cookies, and
+WebSocket connections stay on that service's origin.
+
+### Prepare Cloudflare and the host
+
+1. Use a domain in your Cloudflare account. Create a locally managed named
+   tunnel and add a DNS route to it for the portal and each service hostname.
+   Create a **self-hosted Access application for the entire hostname** of each
+   route, with HTTPS, an identity provider, and a user allow policy. Give each
+   application its own audience. Avoid Bypass and Service Auth policies. Add a
+   Cloudflare cache bypass for these hostnames if you have a cache rule.
+2. Install `cloudflared`, Caddy, PyJWT and cryptography. On Ubuntu-based
+   hosts, `python3-jwt` and `python3-cryptography` provide the Python modules.
+   Media Dock starts its own Caddy instance with the admin API disabled. If
+   installing a Caddy package on a host without an existing Caddy service,
+   keep the packaged default web service disabled.
+3. Copy the tunnel's UUID-named credential JSON into
+   `~/.config/media-dock/` with mode 0600. Media Dock needs the tunnel
+   credential file, not the account-level Cloudflare certificate. The file
+   is named `<tunnel UUID>.json`.
+4. Verify each app still requires its own login when accessed from
+   `127.0.0.1`. Disable any native localhost authentication exception before
+   allowing that app remotely. The proxy forwards native authentication and
+   never logs into an app on the user's behalf.
+
+[Cloudflare Tunnel setup](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/)
+[Cloudflare Access applications](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/)
+
+### Configure Media Dock
+
+Open **Settings → Configure browser remote access**, or edit
+`~/.config/media-dock/remote-access.json`. Use the hostname and audience for
+each Access application. Both Cloudflare and the local service allowlist
+must permit an identity. Listing a service is opt-in.
+
+```json
+{
+  "team": "your-access-team",
+  "tunnel": "a98b175e-ccc4-40ec-81c7-69e7fe20f0a1",
+  "portal": {
+    "host": "dock.example.com",
+    "audience": "replace-with-the-portal-application-audience",
+    "users": ["owner@example.com"]
+  },
+  "services": [
+    {
+      "name": "Radarr",
+      "host": "radarr.example.com",
+      "port": 7878,
+      "audience": "replace-with-the-radarr-application-audience",
+      "users": ["owner@example.com"],
+      "native_auth_verified": true
+    }
+  ]
+}
+```
+
+Add Sonarr on port 8989 and Seerr on port 5055 using their own hostnames,
+audiences and permission lists. Upstreams are limited to local HTTP ports.
+
+```bash
+/usr/bin/python3 ~/.local/share/media-dock/config.py --remote-enable
+/usr/bin/python3 ~/.local/share/media-dock/config.py --remote-check
+journalctl --user -u media-dock-remote.service -n 50
+```
+
+Re-run `--remote-enable` to apply saved changes. The user service starts at
+login, restarts on failure, and lets `cloudflared` reconnect to Cloudflare.
+Use `--remote-disable` to stop it. On the host the gateway, auth handler,
+and tunnel metrics listen only on loopback, on ports 8765–8767. Existing
+Docker port exposure is governed by the host and router configuration.
+
+Visit the portal HTTPS URL to sign in and open an authorized app. Use
+**Add to Home Screen** on iOS Safari or the browser's **Install app** action
+where offered. The portal polls tunnel status after a disruption. It serves
+the portal, status and install assets only after authentication. Native
+dashboards may present their own sign-in and browser-specific behavior.

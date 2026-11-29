@@ -123,6 +123,9 @@ fi
 if systemctl --user is-active --quiet media-dock-chatgpt-bridge.service 2>/dev/null; then
   systemctl --user restart media-dock-chatgpt-bridge.service || true
 fi
+if systemctl --user is-active --quiet media-dock-remote.service 2>/dev/null; then
+  systemctl --user restart media-dock-remote.service || true
+fi
 printf '\nInstalled Media Dock, Stack Flow and two desktop widget modes.\n'
 printf 'Wallpaper: gtk-launch media-dock-wallpaper\n'
 printf 'Stack Flow: gtk-launch media-dock-stack-flow\n'

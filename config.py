@@ -794,7 +794,375 @@ def bridge_run():
             time.sleep(max(15, min(3600, int(settings.get("interval", 15)))))
 
 
+
+# --- Opt-in remote access ---
+
+import contextlib
+import html
+import re
+import signal
+import subprocess
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.request import ProxyHandler, build_opener
+
+REMOTE_FILE = Path.home() / ".config/media-dock/remote-access.json"
+REMOTE_ORIGIN = "127.0.0.1:8765"
+REMOTE_AUTH = "127.0.0.1:8766"
+REMOTE_METRICS = "127.0.0.1:8767"
+REMOTE_HOST = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,62}")
+
+
+def remote_load(path=REMOTE_FILE):
+    return remote_validate(json.loads(path.read_text(encoding="utf-8")))
+
+
+def remote_validate(settings):
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", settings["team"]):
+        raise ValueError("Use the short Cloudflare Access team name.")
+    if not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", settings["tunnel"]):
+        raise ValueError("Use the named tunnel UUID.")
+    routes = [settings["portal"], *settings["services"]]
+    hosts = set()
+    audiences = set()
+    for route in routes:
+        host = route["host"]
+        if not REMOTE_HOST.fullmatch(host) or host in hosts:
+            raise ValueError("Use distinct lowercase fully qualified hostnames.")
+        hosts.add(host)
+        if (not re.fullmatch(r"[a-f0-9]{64}", route["audience"])
+                or route["audience"] in audiences):
+            raise ValueError("Each hostname needs its Cloudflare Access application audience.")
+        audiences.add(route["audience"])
+        emails = route["users"]
+        if not isinstance(emails, list) or not emails or any(
+            not isinstance(email, str) or not re.fullmatch(r"[^\s@]+@[^\s@]+", email)
+            for email in emails
+        ):
+            raise ValueError("Each hostname needs an explicit list of permitted email addresses.")
+    if "port" in settings["portal"]:
+        raise ValueError("The Media Dock portal cannot be a native service.")
+    for route in settings["services"]:
+        if (type(route["port"]) is not int or not 1 <= route["port"] <= 65535
+                or route["port"] in (8765, 8766, 8767)):
+            raise ValueError("Use an existing local web service port.")
+        if route.get("native_auth_verified") is not True:
+            raise ValueError("Verify that the native app requires login from loopback first.")
+        if not isinstance(route["name"], str) or not route["name"].strip():
+            raise ValueError("Enter a service name.")
+    return settings
+
+
+def remote_save(settings, path=REMOTE_FILE):
+    remote_validate(settings)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+                                     delete=False) as file:
+        temporary = Path(file.name)
+        try:
+            json.dump(settings, file, indent=2)
+            file.write("\n")
+            file.close()
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def remote_identity(token, route, issuer, keys):
+    import jwt
+
+    if not token or len(token) > 8192:
+        return None
+    try:
+        header = jwt.get_unverified_header(token)
+        if header.get("alg") != "RS256" or not isinstance(header.get("kid"), str):
+            return None
+        key = keys.get_signing_key(header["kid"]).key
+        claims = jwt.decode(token, key, algorithms=["RS256"], issuer=issuer,
+                            audience=route["audience"],
+                            options={"require": ["exp", "iat", "sub", "email"]})
+        email = claims["email"]
+        if isinstance(email, str) and email.casefold() in {
+            value.casefold() for value in route["users"]
+        }:
+            return email.casefold()
+    except (jwt.PyJWTError, OSError, ValueError):
+        return None
+    return None
+
+
+def remote_proxy_config(settings):
+    routes = []
+
+    def proxy(address, request_headers=None, response_headers=None, rewrite=None):
+        handler = {"handler": "reverse_proxy", "upstreams": [{"dial": address}]}
+        headers = {}
+        if request_headers:
+            headers["request"] = request_headers
+        if response_headers:
+            headers["response"] = response_headers
+        if headers:
+            handler["headers"] = headers
+        if rewrite:
+            handler["rewrite"] = rewrite
+        return handler
+
+    for route in [settings["portal"], *settings["services"]]:
+        host = route["host"]
+        auth = proxy(REMOTE_AUTH, {"set": {"Host": [host], "X-Media-Dock-Authorize": ["1"],
+                                       "X-Media-Dock-Method": ["{http.request.method}"]}},
+                     rewrite={"method": "GET", "uri": "/authorize?"})
+        auth["handle_response"] = [{"match": {"status_code": [204]}, "routes": [{"handle": [{
+            "handler": "headers", "request": {"set": {
+                "X-Media-Dock-Cookie": ["{http.reverse_proxy.header.X-Media-Dock-Cookie}"]}}}]}]}]
+        if "port" in route:
+            target = proxy(
+                f"127.0.0.1:{route['port']}",
+                {"delete": ["Cf-*", "Forwarded", "X-Forwarded-For", "X-Forwarded-Port",
+                            "X-Forwarded-User", "X-Forwarded-Email", "X-Real-IP", "Remote-User",
+                            "X-Media-Dock-Authorize", "X-Media-Dock-Method"],
+                 "set": {"Cookie": ["{http.request.header.X-Media-Dock-Cookie}"],
+                         "X-Forwarded-Proto": ["https"], "X-Forwarded-Host": [host]}},
+                {"delete": ["Service-Worker-Allowed"],
+                 "set": {"Cache-Control": ["private, no-store"]},
+                 "replace": {"Set-Cookie": [{"search_regexp": r"(?i);\s*Domain=[^;]*",
+                                            "replace": ""}]}},
+            )
+            target["headers"]["request"]["delete"].append("X-Media-Dock-Cookie")
+        else:
+            target = proxy(REMOTE_AUTH, {"set": {"Host": [host]},
+                                         "delete": ["X-Media-Dock-Authorize", "X-Media-Dock-Method", "X-Media-Dock-Cookie"]})
+        # The authorization response handler resumes only on an explicit HTTP 204.
+        handlers = [{"handle": [auth, target]}]
+        routes.append({"match": [{"host": [host]}],
+                       "handle": [{"handler": "subroute", "routes": handlers}],
+                       "terminal": True})
+    routes.append({"handle": [{"handler": "static_response", "status_code": 404}]})
+    return {"admin": {"disabled": True}, "apps": {"http": {"servers": {
+        "media_dock": {"listen": [REMOTE_ORIGIN], "automatic_https": {"disable": True},
+                       "routes": routes}}}}}
+
+
+def remote_portal_handler(settings):
+    import jwt
+
+    portal = settings["portal"]
+    routes = {route["host"]: route for route in [portal, *settings["services"]]}
+    issuer = f"https://{settings['team']}.cloudflareaccess.com"
+    keys = jwt.PyJWKClient(issuer + "/cdn-cgi/access/certs", lifespan=300, timeout=5)
+    opener = build_opener(ProxyHandler({}))
+
+    class Gateway(BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+
+        def send_content(self, status, body="", content_type="text/plain; charset=utf-8",
+                         native_cookie=None):
+            content = body.encode() if isinstance(body, str) else body
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(content)))
+            self.send_header("Cache-Control", "private, no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Security-Policy",
+                             "default-src 'self'; style-src 'unsafe-inline'; "
+                             "frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+            if native_cookie:
+                self.send_header("X-Media-Dock-Cookie", native_cookie)
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(content)
+
+        def do_GET(self):
+            route = routes.get(self.headers.get("Host"))
+            token = self.headers.get_all("Cf-Access-Jwt-Assertion", [])
+            email = remote_identity(token[0], route, issuer, keys) if route and len(token) == 1 else None
+            if not email:
+                self.send_content(403, "Access denied")
+                return
+            if self.path == "/authorize" and self.headers.get("X-Media-Dock-Authorize") == "1":
+                origin = self.headers.get("Origin")
+                method = self.headers.get("X-Media-Dock-Method")
+                if (origin and origin != f"https://{route['host']}"
+                        and (method not in ("GET", "HEAD", "OPTIONS") or self.headers.get("Upgrade"))):
+                    self.send_content(403, "Cross-origin request denied")
+                    return
+                cookies = "; ".join(
+                    part.strip() for line in self.headers.get_all("Cookie", [])
+                    for part in line.split(";")
+                    if part.strip() and not part.strip().partition("=")[0].strip().lower().startswith(("cf_", "__cf"))
+                )
+                self.send_content(204, native_cookie=cookies)
+                return
+            if route != portal or self.path == "/authorize":
+                self.send_content(404)
+                return
+            if self.path == "/status":
+                try:
+                    with opener.open(f"http://{REMOTE_METRICS}/ready", timeout=2) as response:
+                        connected = response.status == 200
+                except OSError:
+                    connected = False
+                self.send_content(200, json.dumps({"connected": connected}), "application/json")
+            elif self.path == "/manifest.webmanifest":
+                manifest = {"name": "Media Dock", "short_name": "Media Dock", "start_url": "/",
+                            "display": "standalone", "background_color": "#101923",
+                            "theme_color": "#101923",
+                            "icons": [{"src": f"/icon-{size}.png", "type": "image/png",
+                                       "sizes": f"{size}x{size}", "purpose": "any"}
+                                      for size in (192, 512)]}
+                self.send_content(200, json.dumps(manifest), "application/manifest+json")
+            elif self.path in ("/icon-192.png", "/icon-512.png"):
+                import gi
+
+                gi.require_version("GdkPixbuf", "2.0")
+                from gi.repository import GdkPixbuf
+                size = int(self.path.removeprefix("/icon-").removesuffix(".png"))
+                icon = Path(__file__).resolve().parent / "assets/media-dock.svg"
+                pixbuf = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(icon), size, size, True)
+                _, data = pixbuf.save_to_bufferv("png", [], [])
+                self.send_content(200, data, "image/png")
+            elif self.path == "/connection.js":
+                self.send_content(200, """
+const state = document.querySelector('#connection');
+async function update() {
+  try {
+    const response = await fetch('/status', {cache: 'no-store', redirect: 'error'});
+    if (!response.ok) throw Error();
+    state.textContent = (await response.json()).connected ? 'Tunnel connected' : 'Tunnel reconnecting';
+  } catch { state.textContent = 'Connection unavailable. Sign in again if it persists.'; }
+}
+addEventListener('online', update);
+setInterval(update, 10000);
+update();
+""", "text/javascript")
+            elif self.path == "/":
+                cards = "".join(
+                    f'<a class="service" href="https://{item["host"]}/">{html.escape(item["name"])}</a>'
+                    for item in settings["services"]
+                    if email in {user.casefold() for user in item["users"]}
+                )
+                self.send_content(200, """<!doctype html><html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#101923"><link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon-192.png"><link rel="apple-touch-icon" href="/icon-192.png"><title>Media Dock</title>
+<style>
+body{background:#101923;color:#eaf2f8;font:1rem system-ui;margin:0}
+main{max-width:65rem;margin:auto;padding:clamp(1rem,4vw,3rem)}
+h1{font-size:clamp(2rem,6vw,3.5rem);margin-bottom:.25rem}
+nav{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr));gap:1rem}
+.service{background:#1e3144;border:1px solid #48627a;padding:1rem;color:inherit;
+border-radius:.65rem;text-decoration:none;font-weight:650}
+.service:hover,.service:focus-visible{background:#2e4962}
+#connection{color:#b3cadd;margin-bottom:2rem}
+</style><script defer src="/connection.js"></script></head><body><main>
+<h1>Media Dock</h1><p id="connection" role="status">Checking tunnel connection…</p>
+<nav aria-label="Media services">""" + (cards or "<p>No services assigned to your account.</p>") +
+                                  "</nav></main></body></html>", "text/html; charset=utf-8")
+            else:
+                self.send_content(404)
+
+        do_HEAD = do_GET
+
+    return Gateway
+
+
+def remote_run():
+    settings = remote_load()
+    credential = REMOTE_FILE.parent / (settings["tunnel"] + ".json")
+    if not credential.is_file() or credential.stat().st_mode & 0o077:
+        raise ValueError("Store the named tunnel credential in a private local file (mode 0600).")
+    tunnel_routes = [
+        {"hostname": route["host"], "service": f"http://{REMOTE_ORIGIN}",
+         "originRequest": {"access": {"required": True, "teamName": settings["team"],
+                                      "audTag": [route["audience"]]}}}
+        for route in [settings["portal"], *settings["services"]]
+    ]
+    tunnel_routes.append({"service": "http_status:404"})
+    with tempfile.TemporaryDirectory(prefix="media-dock-remote-") as directory:
+        proxy_file = Path(directory) / "caddy.json"
+        proxy_file.write_text(json.dumps(remote_proxy_config(settings)), encoding="utf-8")
+        tunnel_file = Path(directory) / "tunnel.yml"
+        # JSON is a subset of YAML accepted by cloudflared's config parser.
+        tunnel_file.write_text(json.dumps({
+            "tunnel": settings["tunnel"], "credentials-file": str(credential),
+            "metrics": REMOTE_METRICS, "no-autoupdate": True, "ingress": tunnel_routes,
+        }), encoding="utf-8")
+        host, port = REMOTE_AUTH.split(":")
+        with ThreadingHTTPServer((host, int(port)), remote_portal_handler(settings)) as server:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            with contextlib.ExitStack() as cleanup:
+                cleanup.callback(server.shutdown)
+                processes = []
+                for command in [
+                    ["caddy", "run", "--config", str(proxy_file)],
+                    ["cloudflared", "tunnel", "--config", str(tunnel_file), "run", settings["tunnel"]],
+                ]:
+                    process = subprocess.Popen(command)
+                    processes.append(process)
+                    cleanup.callback(remote_stop, process)
+                previous = signal.signal(signal.SIGTERM, remote_interrupt)
+                cleanup.callback(signal.signal, signal.SIGTERM, previous)
+                while all(process.poll() is None for process in processes):
+                    time.sleep(1)
+                raise RuntimeError("Remote gateway stopped. Check the user service journal.")
+
+
+def remote_interrupt(_signal_number, _frame):
+    raise SystemExit(0)
+
+
+def remote_stop(process):
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+
+def remote_service_unit():
+    import sys
+
+    unit = Path.home() / ".config/systemd/user/media-dock-remote.service"
+    credential = REMOTE_FILE.parent / (remote_load()["tunnel"] + ".json")
+    if not credential.is_file() or credential.stat().st_mode & 0o077:
+        raise ValueError("Install the named tunnel credential with permissions set to 0600.")
+    # Validate optional runtime dependencies before changing service state.
+    import shutil
+    import jwt
+    if not hasattr(jwt, "PyJWKClient") or not jwt.algorithms.has_crypto:
+        raise RuntimeError("Install PyJWT and cryptography for system Python.")
+    for command in ("caddy", "cloudflared"):
+        if not shutil.which(command):
+            raise RuntimeError(f"Install {command} before enabling remote access.")
+    unit.parent.mkdir(parents=True, exist_ok=True)
+    unit.write_text(
+        "[Unit]\nDescription=Media Dock Cloudflare remote access\n"
+        "[Service]\nType=simple\n"
+        f"ExecStart={sys.executable} %h/.local/share/media-dock/config.py --remote-run\n"
+        "Restart=on-failure\nRestartSec=10\nUMask=0077\nNoNewPrivileges=true\n"
+        "[Install]\nWantedBy=default.target\n", encoding="utf-8",
+    )
+    subprocess.run(["systemctl", "--user", "daemon-reload"], check=True)
+    subprocess.run(["systemctl", "--user", "enable", "--now", unit.name], check=True)
+    subprocess.run(["systemctl", "--user", "restart", unit.name], check=True)
+
 if __name__ == "__main__":
     import sys
     if sys.argv[1:] == ["--chatgpt-bridge"]:
         bridge_run()
+
+    elif sys.argv[1:] == ["--remote-run"]:
+        remote_run()
+    elif sys.argv[1:] == ["--remote-enable"]:
+        remote_service_unit()
+    elif sys.argv[1:] == ["--remote-check"]:
+        portal = remote_load()["portal"]["host"]
+        print(f"Configuration valid for https://{portal}/")
+        raise SystemExit(subprocess.call(["systemctl", "--user", "status",
+                                          "media-dock-remote.service", "--no-pager"]))
+    elif sys.argv[1:] == ["--remote-disable"]:
+        subprocess.run(["systemctl", "--user", "disable", "--now",
+                        "media-dock-remote.service"], check=True)

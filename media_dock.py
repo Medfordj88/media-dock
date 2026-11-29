@@ -36,6 +36,7 @@ from version import VERSION, changes_between
 
 from config import (
     ACCENTS, APP_NAME, CONFIG_FILE, GROUPS, load_config, resolve_url,
+    REMOTE_FILE, remote_load, remote_save,
     save_config, validate_server_host, validate_service_url, default_config,
 )
 
@@ -1151,6 +1152,13 @@ class MediaDock:
         bridge.connect("clicked", open_bridge)
         main.append(bridge)
 
+        remote = Gtk.Button(label="Configure browser remote access")
+        def open_remote(_):
+            dialog.close()
+            self.edit_remote_access()
+        remote.connect("clicked", open_remote)
+        main.append(remote)
+
         error = label("", "error-text")
         error.set_visible(False)
         main.append(error)
@@ -1187,6 +1195,59 @@ class MediaDock:
             dialog.close()
 
         save.connect("clicked", do_save)
+        dialog.present()
+
+    def edit_remote_access(self):
+        dialog, main = self.create_dialog(
+            "Browser remote access",
+            "Enter your Cloudflare Access applications and the users allowed on each hostname.",
+            width=620,
+        )
+        editor = Gtk.TextView(monospace=True)
+        editor.set_wrap_mode(Gtk.WrapMode.CHAR)
+        buffer = editor.get_buffer()
+        try:
+            buffer.set_text(REMOTE_FILE.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            buffer.set_text(json.dumps({
+                "team": "", "tunnel": "",
+                "portal": {"host": "", "audience": "", "users": []},
+                "services": [],
+            }, indent=2))
+        except OSError as exc:
+            main.append(label(str(exc), "error-text"))
+        scroll = Gtk.ScrolledWindow(min_content_height=260, child=editor)
+        main.append(scroll)
+        status = label("", "form-help")
+        status.set_wrap(True)
+        main.append(status)
+
+        def save_remote(_):
+            try:
+                remote_save(json.loads(buffer.get_text(buffer.get_start_iter(),
+                                                       buffer.get_end_iter(), True)))
+            except (OSError, ValueError, TypeError, KeyError) as exc:
+                status.set_text(f"Could not save remote settings. {exc}")
+                return
+            status.set_text("Saved. Run --remote-enable from the setup guide to apply these settings.")
+
+        def visit_remote(_):
+            try:
+                webbrowser.open("https://" + remote_load()["portal"]["host"] + "/")
+            except (OSError, ValueError, TypeError, KeyError) as exc:
+                status.set_text(f"Remote access needs a valid configuration. {exc}")
+
+        actions = Gtk.Box(spacing=8)
+        for caption, callback in (
+            ("Save configuration", save_remote),
+            ("Open web dashboard", visit_remote),
+            ("Setup guide", lambda _: webbrowser.open(
+                "https://github.com/Medfordj88/media-dock/blob/main/README.md#browser-remote-access")),
+        ):
+            button = Gtk.Button(label=caption)
+            button.connect("clicked", callback)
+            actions.append(button)
+        main.append(actions)
         dialog.present()
 
     def edit_chatgpt_bridge(self):
