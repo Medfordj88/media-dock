@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 /usr/bin/python3 "$HOME/.local/share/media-dock/wallpaper_widget.py" --stop 2>/dev/null || true
+systemctl --user disable --now media-dock-chatgpt-bridge.service 2>/dev/null || true
+rm -f -- "$HOME/.config/systemd/user/media-dock-chatgpt-bridge.service"
+systemctl --user daemon-reload 2>/dev/null || true
 rm -rf -- "$HOME/.local/share/media-dock"
 rm -f -- "$HOME/.local/share/applications/media-dock.desktop"
 rm -f -- "$HOME/.local/share/applications/media-dock-widget.desktop"
