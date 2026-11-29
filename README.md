@@ -293,3 +293,60 @@ pins. Generic Home, Downloads, File System, and the GVFS mount root no longer
 appear automatically; those locations can still be pinned if wanted.
 Known mounts `/mnt/plexmedia` and `/mnt/plexmedia2` display as Plex Media 1
 and Plex Media 2, overriding generic disk names such as New Volume.
+
+
+## ChatGPT integration
+
+Media Dock can poll a private Google spreadsheet and send explicitly queued movie
+and all-season TV requests to local Seerr. No public port or OpenAI API key is
+needed. This is an optional integration; existing launchers remain unchanged.
+
+### One-time setup on the media server
+
+1. Create a private Google spreadsheet with a tab named `Requests`. Set A1:H1
+   to exactly the following columns (one per cell):
+   `request_id, type, title, year, quality, seasons, status, result`.
+2. In Google Cloud Console, enable the Google Sheets API in a project, create a
+   dedicated service account and download its JSON key. Share only the request
+   spreadsheet with the service account's email as an editor. Never publish it
+   or share credentials in chat. Keep the spreadsheet private and limit editors.
+3. Install the optional system packages:
+   ```bash
+   sudo apt install python3-google-auth python3-requests
+   mkdir -p ~/.config/media-dock
+   install -m 600 /path/to/downloaded-service-account.json ~/.config/media-dock/google-service-account.json
+   ```
+   Remove unneeded downloaded copies after verifying the protected file.
+4. In Seerr Settings > General, locate the API key. Media Dock connects only
+   to local Seerr at http://127.0.0.1:5055/api/v1. Do not paste the key into chat.
+5. Open Media Dock > Settings > Configure ChatGPT / Seerr bridge. Enter the
+   spreadsheet ID (between /d/ and the next slash in its URL), local credential
+   path, Seerr key and polling interval. Enable and save.
+6. Test with a single known movie, then request more. For example, paste this
+   tab-separated row into A2 (leaving the last cell blank):
+   ```text
+   test-001	movie	Home Alone	1990	standard		queued
+   ```
+
+The existing ChatGPT Google Drive connection can append rows once you provide
+the spreadsheet URL. Ask ChatGPT to queue only the media you explicitly want
+requested. Recommendations alone should never trigger requests.
+
+### Queue protocol
+
+- Unique request_id, type movie or tv, exact title, four-digit release/first-air
+  year, quality standard or 4k, seasons blank for movies or all for TV.
+- Only status queued is actionable. Do not sort, delete, edit or move existing
+  rows while the worker is enabled; append new rows at the bottom.
+- Results: submitted (accepted by Seerr, not necessarily approved/downloaded),
+  available, duplicate, review, or processing (claimed, outcome not yet known).
+  Partially available shows and ambiguous matches require manual review.
+- Before requeuing review/processing rows, disable the worker and verify the
+  outcome in Seerr. No destructive operations, direct downloads, or arbitrary
+  commands are accepted from the sheet.
+- The service runs while the UI is closed during the user session. For startup
+  before login, systemd user lingering must be configured separately if desired.
+- Check logs with `journalctl --user -u media-dock-chatgpt-bridge.service -n 50`.
+  Disable the bridge in Settings to stop processing; credentials are stored in
+  private local files. Never commit them. Revoke the service account key and
+  rotate the Seerr key if exposed.
