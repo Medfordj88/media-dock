@@ -27,6 +27,7 @@ test("relay cookie never reaches app and app cannot set reserved or domain cooki
 });
 test("only redirects to same native application",()=>{
  assert.equal(safeLocation("https://evil.example/a","https://app.example",7878),null);
+ assert.equal(safeLocation("https://app.example//evil.example/a","https://app.example",7878),null);
  assert.equal(safeLocation("http://127.0.0.1:7878/login","https://app.example",7878),"/login");
  assert.equal(safeLocation("http://127.0.0.1:8989/login","https://app.example",7878),null);
  assert.equal(safeLocation("login","https://app.example",7878,"/a/b"),"/a/login");

@@ -40,6 +40,7 @@ export function cleanCookie(value) {
 export function safeLocation(value, origin, port, path="/") {
   try {
     const url=new URL(value,origin+path);
+    if (url.pathname.startsWith("//") || /[\\\r\n]/.test(url.pathname)) return null;
     if (url.origin===origin) return url.pathname+url.search+url.hash;
     if (["http:","https:"].includes(url.protocol) && ["127.0.0.1","localhost"].includes(url.hostname) && url.port===String(port)) return url.pathname+url.search+url.hash;
   } catch {}
@@ -48,7 +49,13 @@ export function safeLocation(value, origin, port, path="/") {
 export async function makeGrant(host, app, origin, deviceKey, session) {
   const token=randomToken();
   const hash=await digest(token);
-  await host.ctx.storage.put("grant:"+app+":"+hash,{deviceKey,generation:session.generation,expires:Date.now()+60000});
+  const key="grant:"+app+":"+hash, index="grant-index:"+app+":"+deviceKey;
+  await host.ctx.storage.transaction(async tx=>{
+    const old=await tx.get(index);
+    if(old) await tx.delete(old);
+    await tx.put(key,{deviceKey,generation:session.generation,expires:Date.now()+60000});
+    await tx.put(index,key);
+  });
   // No secret in query strings or Referer headers.
   return Response.json({url:origin+"/_md/connect#"+token},{headers:responseHeaders});
 }
@@ -97,7 +104,7 @@ export async function nativeFetch(host, request) {
   const result=await new Promise(resolve=>{
     const timer=setTimeout(()=>{host.pending.delete(reqId);resolve(null);},20000);
     host.pending.set(reqId,{ws,resolve,timer});
-    try{ws.send(JSON.stringify({type:"http",id:reqId,app,origin:origins[app],...raw,headers:filterRequestHeaders(raw.headers)}));}
+    try{ws.send(JSON.stringify({type:"http",id:reqId,app,origin:origins[app],method:raw.method,path:raw.path,body:raw.body,headers:filterRequestHeaders(raw.headers)}));}
     catch{clearTimeout(timer);host.pending.delete(reqId);resolve(null);}
   });
   if(!result) return error(504,"Home application did not respond");
