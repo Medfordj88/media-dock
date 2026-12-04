@@ -136,7 +136,7 @@ export function upstreamResponse(result, origin, port, path, method) {
       const [name,value]=pair,n=String(name).toLowerCase();
       if(!RES.has(n)||typeof value!=="string"||/[\r\n]/.test(value))continue;
       if(n==="set-cookie"){const c=cleanCookie(value);if(c)h.append(n,c);}
-      else if(n==="location"){const loc=safeLocation(value,origin,port,path);if(!loc)return error(502,"External redirect blocked");h.set(n,loc);}
+      else if(n==="location"){const loc=safeLocation(value,origin,port,path);if(!loc)return error(502,"External redirect blocked");h.set(n,new URL(loc,origin).href);}
       else h.append(n,value);
     }
     // Keep app execution within its dedicated origin. Do not allow service workers.

@@ -38,3 +38,9 @@ test("upstream headers bounded and relay cookie blocked",async()=>{
  assert.equal(r.headers.get("Access-Control-Allow-Origin"),null);
  assert.match(r.headers.get("Content-Security-Policy"),/worker-src 'none'/);
 });
+
+test("native login redirects point to the public application origin",()=>{
+ const r=upstreamResponse({status:302,headers:[["Location","http://127.0.0.1:7878/login?returnUrl=%2F"]],body:""},"https://app.example",7878,"/","GET");
+ assert.equal(r.status,302);
+ assert.equal(r.headers.get("Location"),"https://app.example/login?returnUrl=%2F");
+});

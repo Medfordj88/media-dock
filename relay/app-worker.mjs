@@ -21,7 +21,7 @@ export default {async fetch(request,env){
   if(u.pathname==="/_md/exchange"&&request.method==="POST"){
     if(request.headers.get("Origin")!==u.origin)return error(403,"Forbidden");
     let body;try{body=await limitedBody(request);}catch{return error(413,"Request too large");}
-    return stub.fetch("https://md-internal.invalid/exchange",{method:"POST",headers:internal,body});
+    return stub.fetch("https://md-internal.invalid/exchange",{method:"POST",redirect:"manual",headers:internal,body});
   }
   if(!safeBrowserRequest(request)||!safePath(u.pathname+u.search))return error(403,"Request blocked");
   if(request.headers.get("Service-Worker")==="script"||request.headers.get("Sec-Fetch-Dest")==="serviceworker")return error(403,"Service workers disabled");
@@ -30,5 +30,5 @@ export default {async fetch(request,env){
   let body;try{body=await limitedBody(request);}catch{return error(413,"Request too large");}
   const headers=Object.fromEntries(request.headers);
   headers.cookie=stripRelayCookies(headers.cookie);
-  return stub.fetch("https://md-internal.invalid/request",{method:"POST",headers:{...internal,"X-MD-Session":session,"Content-Type":"application/json"},body:JSON.stringify({method:request.method,path:u.pathname+u.search,headers,body:base64(body)})});
+  return stub.fetch("https://md-internal.invalid/request",{method:"POST",redirect:"manual",headers:{...internal,"X-MD-Session":session,"Content-Type":"application/json"},body:JSON.stringify({method:request.method,path:u.pathname+u.search,headers,body:base64(body)})});
 }};
