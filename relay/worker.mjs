@@ -1,0 +1,123 @@
+import { DurableObject } from "cloudflare:workers";
+import { TOKEN, PAIR_TTL, SESSION_TTL, STALE, randomToken, digest, sanitizeSnapshot, readCookie, parseRoute } from "./protocol.mjs";
+
+const headers = {"Cache-Control":"no-store", "X-Content-Type-Options":"nosniff",
+  "Referrer-Policy":"no-referrer", "X-Frame-Options":"DENY"};
+const json = (value, status=200, extra={}) => new Response(JSON.stringify(value), {
+  status, headers: {...headers, "Content-Type":"application/json", ...extra}
+});
+const denied = () => json({error:"Unauthorized"}, 401);
+const cookieName = id => "__Host-md-" + id;
+const cookie = (id, token) => cookieName(id) + "=" + token +
+  "; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=" + Math.floor(SESSION_TTL/1000);
+
+export default {
+  async fetch(request, env) {
+    const route = parseRoute(new URL(request.url).pathname);
+    if (!route) return json({error:"Not found"}, 404);
+    return env.HOSTS.get(env.HOSTS.idFromName(route.id)).fetch(request);
+  }
+};
+
+export class Host extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.ctx = ctx;
+  }
+  async fetch(request) {
+    const url = new URL(request.url);
+    const route = parseRoute(url.pathname);
+    if (!route) return json({error:"Not found"},404);
+    const {id, action} = route;
+    const store = this.ctx.storage;
+    const method = request.method;
+    if (["agent","pair","revoke"].includes(action)) {
+      const token = (request.headers.get("Authorization") || "").replace(/^Bearer /, "");
+      if (!TOKEN.test(token) || await digest(token) !== id) return denied();
+      if (action === "agent" && method === "GET") {
+        if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") return json({error:"Upgrade required"},426);
+        for (const socket of this.ctx.getWebSockets()) socket.close(1000, "Replaced");
+        const pair = new WebSocketPair();
+        this.ctx.acceptWebSocket(pair[1]);
+        return new Response(null, {status:101, webSocket:pair[0]});
+      }
+      if (action === "pair" && method === "POST") {
+        const token = randomToken();
+        await store.put("pair", {hash:await digest(token), expires:Date.now()+PAIR_TTL});
+        return json({url:url.origin+"/h/"+id+"/dashboard#"+token});
+      }
+      if (action === "revoke" && method === "POST") {
+        // A single generation invalidates all outstanding device cookies and pairing links.
+        await store.transaction(async tx => {
+          await tx.put("generation", randomToken());
+          await tx.delete("pair");
+        });
+        return json({ok:true});
+      }
+      return json({error:"Method not allowed"},405);
+    }
+    if (action === "exchange" && method === "POST") {
+      if (request.headers.get("Origin") !== url.origin) return denied();
+      const token = (await request.text()).trim();
+      if (!TOKEN.test(token)) return denied();
+      const hash = await digest(token);
+      const session = randomToken(), sessionHash = await digest(session);
+      const accepted = await store.transaction(async tx => {
+        const pair = await tx.get("pair");
+        if (!pair || pair.expires <= Date.now() || pair.hash !== hash) return false;
+        const generation = await tx.get("generation") || "initial";
+        const sessions = await tx.list({prefix:"device:"});
+        let active = 0;
+        for (const [key, value] of sessions) {
+          if (value.expires <= Date.now() || value.generation !== generation) await tx.delete(key);
+          else active++;
+        }
+        if (active >= 16) return false;
+        await tx.delete("pair");
+        await tx.put("device:"+sessionHash, {generation, expires:Date.now()+SESSION_TTL});
+        return true;
+      });
+      return accepted ? json({ok:true},200,{"Set-Cookie":cookie(id,session)}) : denied();
+    }
+    if (action === "dashboard" && method === "GET") return dashboard(id);
+    if (action === "status" && method === "GET") {
+      const token = readCookie(request.headers.get("Cookie"), cookieName(id));
+      if (!TOKEN.test(token)) return denied();
+      const key = "device:"+await digest(token);
+      const authorized = await store.transaction(async tx => {
+        const session = await tx.get(key);
+        const generation = await tx.get("generation") || "initial";
+        return session && session.generation === generation && session.expires > Date.now();
+      });
+      if (!authorized) return denied();
+      const snapshot = await store.get("snapshot");
+      const online = !!snapshot && Date.now()-snapshot.time < STALE &&
+        this.ctx.getWebSockets().some(s => s.readyState === 1);
+      return json({online, services:online ? snapshot.services : []});
+    }
+    return json({error:"Not found"},404);
+  }
+  async webSocketMessage(ws, message) {
+    try {
+      if (typeof message !== "string" || message.length > 16384) throw new Error("Invalid message");
+      const services = sanitizeSnapshot(JSON.parse(message));
+      await this.ctx.storage.put("snapshot", {time:Date.now(), services});
+    } catch {
+      ws.close(1008,"Invalid snapshot");
+    }
+  }
+  webSocketClose(ws, code, reason) { ws.close(code, reason); }
+  webSocketError(ws) { ws.close(1011,"Connection error"); }
+}
+
+function dashboard(id) {
+  const nonce = randomToken();
+  const html = '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
+    '<title>Media Dock</title><style>body{background:#151821;color:#e8eaf0;font:18px system-ui;margin:24px;max-width:650px}li{padding:14px;margin:8px 0;background:#242a36;border-radius:9px}ul{padding:0;list-style:none}</style>' +
+    '<h1>Media Dock</h1><p id="state">Connecting…</p><ul id="services"></ul><script nonce="'+nonce+'">' +
+    'const base="/h/'+id+'/";const state=document.getElementById("state"),list=document.getElementById("services");' +
+    'async function refresh(){try{const r=await fetch(base+"status",{cache:"no-store"});list.replaceChildren();if(r.status===401){state.textContent="Pair this device from Media Dock.";return;}if(!r.ok)throw Error();const x=await r.json();state.textContent=x.online?"Home server connected":"Home server offline";for(const s of x.services){const li=document.createElement("li");li.textContent=s.name+" — "+(s.reachable?"Reachable":"Offline");list.append(li);}}catch{state.textContent="Relay unavailable";list.replaceChildren();}}' +
+    'async function start(){const token=location.hash.slice(1);if(token){history.replaceState(null,"",location.pathname);try{const r=await fetch(base+"exchange",{method:"POST",body:token});if(!r.ok){state.textContent="Pairing expired or already used.";return;}}catch{state.textContent="Pairing unavailable.";return;}}await refresh();setInterval(refresh,15000);}start();</script></html>';
+  return new Response(html,{headers:{...headers,"Content-Type":"text/html; charset=utf-8",
+    "Content-Security-Policy":"default-src 'none'; script-src 'nonce-"+nonce+"'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"}});
+}
