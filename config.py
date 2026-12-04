@@ -1244,10 +1244,13 @@ def fr_collect():
         disk = {}
         for path in mounts:
             try:
-                info = os.statvfs(path)
-                if info.f_blocks:
-                    disk[path] = "low (less than 10% free)" if info.f_bavail / info.f_blocks < .10 else "normal"
-            except OSError:
+                # Avoid a direct filesystem call in the recorder on a stale network mount.
+                if mounts[path] in ("nfs", "nfs4", "cifs", "smb3", "fuse.sshfs"):
+                    continue
+                blocks, available = map(int, fr_command("stat", "-f", "-c", "%b %a", "--", path).split())
+                if blocks:
+                    disk[path] = "low (less than 10% free)" if available / blocks < .10 else "normal"
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
                 continue
         result["disk"] = disk
     except (OSError, ValueError, IndexError):
@@ -1255,7 +1258,7 @@ def fr_collect():
     try:
         ids = fr_command("docker", "ps", "-aq").split()
         containers, configs = {}, {}
-        fmt = ('{{json .Name}}\t{{json .State.Status}}\t{{json .State.Health}}\t'
+        fmt = ('{{json .Name}}\t{{json .State.Status}}\t{{if .State.Health}}{{json .State.Health.Status}}{{else}}null{{end}}\t'
                '{{json .Image}}\t{{json .HostConfig.NetworkMode}}\t'
                '{{json (index .Config.Labels "com.docker.compose.project")}}\t'
                '{{json (index .Config.Labels "com.docker.compose.project.config_files")}}\t'
@@ -1265,7 +1268,7 @@ def fr_collect():
                 name, state, health, image, network, project, files, restarts = map(json.loads, line.split("\t"))
                 # Do not retain healthcheck command output, labels, secrets or raw inspect data.
                 containers[name.lstrip("/")] = {"state": state,
-                    "health": health.get("Status") if isinstance(health, dict) else None,
+                    "health": health,
                     "image": image, "network": network, "project": project,
                     "restarts": restarts}
                 for filename in (files or "").split(","):
@@ -1347,8 +1350,14 @@ def fr_run():
                 with db:
                     fr_docker_events(db, max(since - 2, until - FR_RETENTION), until)
                     fr_set(db, "event_cursor", until)
+                    if fr_get(db, "event_source") != "available":
+                        fr_add(db, "recorder", "Docker events", "Event source available")
+                    fr_set(db, "event_source", "available")
             except (OSError, RuntimeError, subprocess.SubprocessError):
-                pass
+                with db:
+                    if fr_get(db, "event_source") != "unavailable":
+                        fr_add(db, "recorder", "Docker events", "Event source unavailable; history may be incomplete")
+                    fr_set(db, "event_source", "unavailable")
             time.sleep(10)
 
 def fr_mark_working(path=None):
@@ -1376,7 +1385,7 @@ def fr_timeline(query="", category="", path=None):
             for kind in sorted(set(current) - set(baseline["snapshot"])):
                 changes.append(f"{kind}: newly observed")
         return {"rows": rows, "heartbeat": fr_get(db, "heartbeat", 0),
-                "missing": fr_get(db, "missing", ["waiting for first snapshot"]),
+                "missing": fr_get(db, "missing", ["waiting for first snapshot"]) + (["Docker events"] if fr_get(db, "event_source") == "unavailable" else []),
                 "baseline": baseline["ts"] if baseline else None, "changes": changes}
 
 def fr_service(action):
