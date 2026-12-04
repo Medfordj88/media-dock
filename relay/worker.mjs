@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { appOrigins, nativeFetch, makeGrant, acceptResponse } from "./native.mjs";
+import { appOrigins, nativeFetch, makeGrant, acceptResponse, canLaunch } from "./native.mjs";
 import { TOKEN, PAIR_TTL, SESSION_TTL, STALE, randomToken, digest, sanitizeSnapshot, readCookie, parseRoute, deviceLabel, activeDevice } from "./protocol.mjs";
 
 const headers = {"Cache-Control":"no-store", "X-Content-Type-Options":"nosniff",
@@ -115,16 +115,16 @@ export class Host extends DurableObject {
       });
       if (!authorized) return denied();
       const apps = appOrigins(this.env, id);
-      if (action === "launch") {
-        if (request.headers.get("Origin") !== url.origin) return denied();
-        const app = await request.text();
-        if (!Object.hasOwn(apps, app)) return denied();
-        return makeGrant(this, app, apps[app], key, authorized);
-      }
       const snapshot = await store.get("snapshot");
       const online = !!snapshot && Date.now()-snapshot.time < STALE &&
         this.ctx.getWebSockets().some(s => s.readyState === 1);
-      return json({online, services:online ? snapshot.services.map(s => ({...s, open: Object.hasOwn(apps, s.name.toLowerCase())})) : []});
+      if (action === "launch") {
+        if (request.headers.get("Origin") !== url.origin) return denied();
+        const app = await smallText(request);
+        if (!online || !canLaunch(snapshot,apps,app)) return denied();
+        return makeGrant(this, app, apps[app], key, authorized);
+      }
+      return json({online, services:online ? snapshot.services.map(s => ({name:s.name,reachable:s.reachable,open:canLaunch({services:[s]},apps,s.native),app:s.native||null})) : []});
     }
     return json({error:"Not found"},404);
   }
@@ -155,10 +155,10 @@ async function smallText(request) {
 function dashboard(id) {
   const nonce = randomToken();
   const html = '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
-    '<title>Media Dock</title><style>body{background:#151821;color:#e8eaf0;font:18px system-ui;margin:24px;max-width:650px}li{padding:14px;margin:8px 0;background:#242a36;border-radius:9px}ul{padding:0;list-style:none}</style>' +
+    '<title>Media Dock</title><style>body{background:#151821;color:#e8eaf0;font:18px system-ui;margin:24px;max-width:650px}li{margin:8px 0}ul{padding:0;list-style:none}.card{box-sizing:border-box;display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;padding:18px;background:#242a36;border:1px solid transparent;border-radius:9px;color:inherit;text-align:left;font:inherit}button.card{cursor:pointer;border-color:#435776}button.card:hover,button.card:focus-visible{background:#31425b;outline:2px solid #8eb6e9}button.card:disabled{opacity:.65}.arrow{font-size:22px;color:#a8c9f5}.muted{color:#a4adbd}</style>' +
     '<h1>Media Dock</h1><p id="state">Connecting…</p><ul id="services"></ul><script nonce="'+nonce+'">' +
     'const base="/h/'+id+'/";const state=document.getElementById("state"),list=document.getElementById("services");' +
-    'async function refresh(){try{const r=await fetch(base+"status",{cache:"no-store"});list.replaceChildren();if(r.status===401){state.textContent="Pair this device from Media Dock.";return;}if(!r.ok)throw Error();const x=await r.json();state.textContent=x.online?"Home server connected":"Home server offline";for(const s of x.services){const li=document.createElement("li");li.textContent=s.name+" — "+(s.reachable?"Reachable":"Offline");if(s.open&&s.reachable){const b=document.createElement("button");b.textContent="Open";b.style.marginLeft="12px";b.onclick=async()=>{try{const r=await fetch(base+"launch",{method:"POST",body:s.name.toLowerCase()});if(!r.ok)throw Error();location.assign((await r.json()).url);}catch{state.textContent="Unable to open application";}};li.append(b);}list.append(li);}}catch{state.textContent="Relay unavailable";list.replaceChildren();}}' +
+    'async function refresh(){try{const r=await fetch(base+"status",{cache:"no-store"});list.replaceChildren();if(r.status===401){state.textContent="Pair this device from Media Dock.";return;}if(!r.ok)throw Error();const x=await r.json();state.textContent=x.online?"Home server connected":"Home server offline";for(const s of x.services){const li=document.createElement("li");const clickable=s.open&&s.reachable;const card=document.createElement(clickable?"button":"div");card.className="card";const title=document.createElement("span");title.textContent=s.name+" — "+(s.reachable?"Reachable":"Offline");card.append(title);if(clickable){card.type="button";card.setAttribute("aria-label","Open "+s.name);const arrow=document.createElement("span");arrow.className="arrow";arrow.textContent="›";arrow.setAttribute("aria-hidden","true");card.append(arrow);card.onclick=async()=>{card.disabled=true;try{const r=await fetch(base+"launch",{method:"POST",body:s.app});if(!r.ok)throw Error();location.assign((await r.json()).url);}catch{state.textContent="Unable to open application";card.disabled=false;}};}li.append(card);list.append(li);}}catch{state.textContent="Relay unavailable";list.replaceChildren();}}' +
     'async function start(){const token=location.hash.slice(1);if(token){history.replaceState(null,"",location.pathname);try{const r=await fetch(base+"exchange",{method:"POST",body:token});if(!r.ok){state.textContent="Pairing expired or already used.";return;}}catch{state.textContent="Pairing unavailable.";return;}}await refresh();setInterval(refresh,15000);}start();</script></html>';
   return new Response(html,{headers:{...headers,"Content-Type":"text/html; charset=utf-8",
     "Content-Security-Policy":"default-src 'none'; script-src 'nonce-"+nonce+"'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"}});

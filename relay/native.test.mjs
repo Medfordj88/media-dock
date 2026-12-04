@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {appOrigins,safePath,safeBrowserRequest,stripRelayCookies,cleanCookie,safeLocation,filterRequestHeaders,upstreamResponse} from "./native.mjs";
+import {appOrigins,canLaunch,APP_NAMES,catalog,safePath,safeBrowserRequest,stripRelayCookies,cleanCookie,safeLocation,filterRequestHeaders,upstreamResponse} from "./native.mjs";
 const id="a".repeat(64);
 test("dedicated origins only for explicitly selected host",()=>{
  const env={NATIVE_HOST_ID:id,NATIVE_SUBDOMAIN:"mediadock"};
@@ -51,4 +51,15 @@ test("native forms retain same-origin metadata without allowing null or cross-si
  assert.equal(response.headers.get("Referrer-Policy"),"same-origin");
  for(const value of ["null","https://evil.example"])assert.equal(safeBrowserRequest(new Request(origin+"/login",{method:"POST",headers:{Origin:value,"Sec-Fetch-Site":"same-origin"}})),false);
  assert.equal(safeBrowserRequest(new Request(origin+"/login",{method:"POST",headers:{Origin:origin,"Sec-Fetch-Site":"same-origin"}})),true);
+});
+
+test("all catalog applications have separate origins and require advertised opt-in",()=>{
+ const apps=appOrigins({NATIVE_HOST_ID:id,NATIVE_SUBDOMAIN:"mediadock"},id);
+ assert.equal(APP_NAMES.length,14);
+ assert.equal(new Set(Object.values(apps)).size,14);
+ assert.equal(catalog.romm.port,8095);
+ assert.equal(canLaunch({services:[{name:"ROMM",reachable:true}]},apps,"romm"),false);
+ assert.equal(canLaunch({services:[{name:"ROMM",reachable:true,native:"romm"}]},apps,"romm"),true);
+ assert.equal(canLaunch({services:[{name:"ROMM",reachable:false,native:"romm"}]},apps,"romm"),false);
+ assert.equal(canLaunch({services:[{name:"Unknown",reachable:true,native:"unknown"}]},apps,"unknown"),false);
 });

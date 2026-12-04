@@ -1,0 +1,64 @@
+{
+  "plex": {
+    "name": "Plex",
+    "port": 32400,
+    "entry": "/web/",
+    "probe": "/library/sections"
+  },
+  "seerr": {
+    "name": "Seerr",
+    "port": 5055,
+    "probe": "/api/v1/auth/me"
+  },
+  "radarr": {
+    "name": "Radarr",
+    "port": 7878
+  },
+  "sonarr": {
+    "name": "Sonarr",
+    "port": 8989
+  },
+  "lidarr": {
+    "name": "Lidarr",
+    "port": 8686
+  },
+  "prowlarr": {
+    "name": "Prowlarr",
+    "port": 9696
+  },
+  "qbittorrent": {
+    "name": "qBittorrent",
+    "port": 8080,
+    "probe": "/api/v2/app/version",
+    "qbittorrent": true
+  },
+  "sabnzbd": {
+    "name": "SABnzbd",
+    "port": 8081
+  },
+  "slskd": {
+    "name": "slskd",
+    "port": 5030
+  },
+  "soularr": {
+    "name": "Soularr",
+    "port": 8265
+  },
+  "soulsync": {
+    "name": "SoulSync",
+    "port": 8008
+  },
+  "immich": {
+    "name": "Immich",
+    "port": 2283,
+    "probe": "/api/users/me"
+  },
+  "romm": {
+    "name": "ROMM",
+    "port": 8095
+  },
+  "romarr": {
+    "name": "ROMarr",
+    "port": 6868
+  }
+}

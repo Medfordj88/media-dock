@@ -1,10 +1,17 @@
-"""Bounded HTTP forwarding to two explicitly selected loopback applications."""
+"""Bounded HTTP forwarding to explicitly selected, catalogued loopback applications."""
 import base64
 import http.client
 import re
+import json
+from pathlib import Path
 from urllib.parse import urlsplit, unquote
 
-PORTS = {"radarr": 7878, "sonarr": 8989}
+CATALOG = json.loads(Path(__file__).with_name("apps.json").read_text(encoding="utf-8"))
+PORTS = {app: entry["port"] for app,entry in CATALOG.items()}
+
+def matching_app(name, port):
+    key = name.lower()
+    return key if PORTS.get(key) == port else None
 METHODS = {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"}
 HEADERS = {"accept", "accept-language", "content-type", "authorization", "x-api-key",
            "x-requested-with", "x-csrf-token", "x-xsrf-token", "requestverificationtoken",
@@ -20,16 +27,31 @@ def safe_path(path):
                 or decoded.startswith(("//", "/_md/")) or any(c in (".", "..") for c in decoded.split("/"))
                 or re.search(r"%(2f|5c|2e|25)", raw, re.I))
 
-def login_required(port):
+def login_required(port, app=None):
     """Fail closed if a loopback browser can open the root without authenticating."""
+    spec = CATALOG.get(app, {}) if app else {}
+    if app and spec.get("port") != port:
+        return False
+    path = spec.get("probe", "/")
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=4)
     try:
-        conn.request("GET", "/", headers={"Accept": "text/html"})
+        conn.request("GET", path, headers={"Accept": "application/json" if path != "/" else "text/html"})
         res = conn.getresponse()
         location = urlsplit(res.getheader("Location", ""))
         local = not location.netloc or (location.hostname in ("127.0.0.1", "localhost") and location.port == port)
-        return res.status == 401 or (res.status in (301, 302, 303, 307, 308) and local
-                                     and location.path.lower().rstrip("/") == "/login")
+        if res.status == 401:
+            return True
+        # qBittorrent commonly serves the login form at / and denies its
+        # unauthenticated API with 403. Confirm both, not a generic 403 alone.
+        if spec.get("qbittorrent") and res.status == 403:
+            conn.close()
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=4)
+            conn.request("GET", "/", headers={"Accept": "text/html"})
+            root = conn.getresponse()
+            body = root.read(131072).lower()
+            return root.status == 200 and b"qbittorrent" in body and b"login" in body
+        return (res.status in (301, 302, 303, 307, 308) and local and
+                location.path.lower().rstrip("/") in ("/login", "/signin", "/sign-in", "/auth/login"))
     except (OSError, ValueError, http.client.HTTPException):
         return False
     finally:
@@ -48,7 +70,7 @@ def proxy(message, allowed, origin):
     if message.get("origin") != expected or not safe_path(message.get("path")) or message.get("method") not in METHODS:
         return result(403, b"Invalid application request")
     # Enforce the native login requirement, not just initial opt-in.
-    if not login_required(port):
+    if not login_required(port, app):
         return result(403, b"Enable native application authentication (including local connections)")
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=12)
     try:

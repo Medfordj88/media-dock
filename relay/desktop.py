@@ -11,7 +11,7 @@ import tempfile
 from urllib.parse import urlsplit
 
 from . import agent
-from .native_agent import PORTS, login_required
+from .native_agent import PORTS, CATALOG, login_required, matching_app
 
 ORIGIN = "https://media-dock-relay.mediadock.workers.dev"
 UNIT = "media-dock-relay-preview.service"
@@ -61,7 +61,7 @@ def enable(services,native):
         raise ValueError("Select at least one local application")
     configured = {(n.lower(),p) for n,p in services}
     for app in native:
-        if app not in PORTS or (app,PORTS[app]) not in configured or not login_required(PORTS[app]):
+        if app not in PORTS or (app,PORTS[app]) not in configured or not login_required(PORTS[app], app):
             raise ValueError(f"{app}: native login must be required even on loopback")
     settings=settings_for(services,native)
     save(settings)

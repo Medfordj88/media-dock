@@ -1234,11 +1234,21 @@ class MediaDock:
         main.append(scroll)
         native = {}
         main.append(label("Native dashboards (experimental; this server only)", "section-title"))
-        for app in ("radarr","sonarr"):
-            check = Gtk.CheckButton(label="Allow " + app.capitalize() + " web interface")
-            check.set_active(app in current.get("native", []))
+        native_scroll = Gtk.ScrolledWindow(min_content_height=100, max_content_height=180, propagate_natural_height=True)
+        native_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        native_scroll.set_child(native_box)
+        for service_name, port, status_check in choices:
+            app = relay.matching_app(service_name, port)
+            if not app or app in native:
+                continue
+            check = Gtk.CheckButton(label=service_name + " web interface")
+            check.set_active(app in current.get("native", []) and status_check.get_active())
             native[app] = check
-            main.append(check)
+            native_box.append(check)
+            check.connect("toggled", lambda widget, status=status_check: status.set_active(True) if widget.get_active() else None)
+            status_check.connect("toggled", lambda widget, native_check=check: native_check.set_active(False) if not widget.get_active() else None)
+        main.append(native_scroll)
+        main.append(label("Native login must be verified; unsupported apps stay status-only.", "form-help"))
         name = self.add_field(main, "New device name", "Phone")
         qr = Gtk.Picture()
         qr.set_size_request(180,180)
@@ -1280,6 +1290,9 @@ class MediaDock:
                 set_busy(False)
                 try:
                     done(f.result())
+                except ValueError as exc:
+                    # Only local validation raises ValueError in the relay controls.
+                    status.set_text(str(exc) if str(exc).endswith("native login must be required even on loopback") or str(exc)=="Select at least one local application" else "Operation failed. Check relay configuration.")
                 except Exception:
                     # Avoid displaying request URLs, tokens or process output.
                     status.set_text("Operation failed. Check relay service, native login and required dependencies.")

@@ -15,7 +15,9 @@ export function sanitizeSnapshot(value) {
   return value.map(s => {
     if (!s || typeof s.name !== "string" || !s.name.trim() || s.name.length > 80 ||
         typeof s.reachable !== "boolean") throw new Error("Invalid service");
-    return {name: s.name, reachable: s.reachable};
+    const item={name:s.name, reachable:s.reachable};
+    if(typeof s.native==="string" && /^[a-z0-9-]{1,32}$/.test(s.native)) item.native=s.native;
+    return item;
   });
 }
 export function readCookie(header, name) {

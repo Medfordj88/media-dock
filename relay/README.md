@@ -127,3 +127,25 @@ Do not delete or relocate the checkout while enabled. The stable installed
 app and OTA archive are unchanged. For testing, revoke a device and verify
 both portal and native app requests fail. Native origins are still dedicated
 to the developer's single host; other hosts can share read-only status.
+
+
+## Expanded native catalog and full-card navigation
+
+The preview now includes all fourteen known default/discovered media services
+(Plex, Seerr, Radarr, Sonarr, Lidarr, Prowlarr, qBittorrent, SABnzbd, slskd,
+Soularr, SoulSync, Immich, ROMM, ROMarr). Each has its own Worker origin.
+Deployment provisions these fixed names for the existing single host only.
+The desktop lists matching configured loopback services; native sharing is
+opt-in and requires a successful unauthenticated login check. A status-only
+or offline application cannot launch. Every forwarded request still checks
+native login locally. The full mobile card is the launch control. Unknown
+ports, custom app names, unusual login flows and applications without native
+authentication remain status-only. No arbitrary destination forwarding.
+
+Run the existing tests and deploy-native.sh again, restart the desktop
+preview, select the desired native apps and Enable / Apply. New domains may
+need TLS provisioning. The new probes and applications are not yet verified
+against actual installations. Plex streaming, downloads, uploads beyond the
+existing size limits, external login redirects, and application WebSockets
+are not supported. A successful probe is a preliminary check, not a complete
+security audit. Do not expose native dashboards that have local auth bypasses.

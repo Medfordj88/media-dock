@@ -13,9 +13,9 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from threading import BoundedSemaphore
 try:
-    from .native_agent import proxy, login_required, PORTS
+    from .native_agent import proxy, login_required, PORTS, matching_app
 except ImportError:
-    from native_agent import proxy, login_required, PORTS
+    from native_agent import proxy, login_required, PORTS, matching_app
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
@@ -62,16 +62,22 @@ def request(settings, action, body=""):
     with build_opener(NoRedirect()).open(req, timeout=15) as result:
         return json.load(result)
 
-def snapshot(services):
-    output = []
-    for name, port in services:
+def snapshot(services, native=()):
+    allowed = set(native)
+    def check(service):
+        name, port = service
         try:
             with socket.create_connection(("127.0.0.1", port), timeout=0.4):
                 reachable = True
         except OSError:
             reachable = False
-        output.append({"name": name, "reachable": reachable})
-    return output
+        result = {"name": name, "reachable": reachable}
+        app = matching_app(name, port)
+        if reachable and app in allowed and login_required(port, app):
+            result["native"] = app
+        return result
+    with ThreadPoolExecutor(max_workers=8) as workers:
+        return list(workers.map(check, services))
 
 def run(settings, native=()):
     import websocket
@@ -80,7 +86,7 @@ def run(settings, native=()):
     allowed = set(native)
     configured = {(name.lower(), port) for name, port in settings["services"]}
     for app in allowed:
-        if (app, PORTS[app]) not in configured or not login_required(PORTS[app]):
+        if (app, PORTS[app]) not in configured or not login_required(PORTS[app], app):
             raise SystemExit(f"{app}: native login must be required on loopback before proxying")
     pool = ThreadPoolExecutor(max_workers=8)
     slots = BoundedSemaphore(16)
@@ -107,7 +113,7 @@ def run(settings, native=()):
             while True:
                 now = time.monotonic()
                 if now >= next_send:
-                    ws.send(json.dumps(snapshot(settings["services"])))
+                    ws.send(json.dumps(snapshot(settings["services"], allowed)))
                     next_send = now + 45
                     delay = 1
                 try:

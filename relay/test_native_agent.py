@@ -1,8 +1,14 @@
 import unittest
 from unittest.mock import patch
-from native_agent import safe_path, proxy
+from native_agent import safe_path, proxy, PORTS, matching_app
 
 class NativeTests(unittest.TestCase):
+    def test_catalog_port_matching(self):
+        self.assertEqual(len(PORTS), 14)
+        self.assertEqual(matching_app("ROMM", 8095), "romm")
+        self.assertIsNone(matching_app("ROMM", 22))
+        self.assertIsNone(matching_app("Unknown", 8095))
+
     def test_paths(self):
         for p in ("//evil", "/../x", "/%2e%2e/x", "/_md/connect", "/%2f/x"):
             self.assertFalse(safe_path(p), p)

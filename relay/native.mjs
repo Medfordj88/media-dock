@@ -1,5 +1,11 @@
 import {TOKEN, randomToken, digest, readCookie} from "./protocol.mjs";
-export const APP_NAMES = ["radarr","sonarr"];
+import catalog from "./apps.json" with {type:"json"};
+import { STALE } from "./protocol.mjs";
+export const APP_NAMES = Object.keys(catalog);
+export {catalog};
+export function canLaunch(snapshot, apps, app) {
+  return typeof app==="string" && Object.hasOwn(apps,app) && !!snapshot?.services?.some(s=>s.reachable && s.native===app);
+}
 export const APP_COOKIE = "__Host-md-app";
 export const MAX_BODY = 5 * 1024 * 1024;
 export const APP_PATH = "/_md/";
@@ -70,6 +76,10 @@ export async function nativeFetch(host, request) {
   const origins=appOrigins(host.env,id);
   if (!Object.hasOwn(origins,app)) return error(403,"Native access disabled");
   const store=host.ctx.storage;
+  const snapshot=await store.get("snapshot");
+  if(!snapshot || Date.now()-snapshot.time>=STALE ||
+     !host.ctx.getWebSockets().some(s=>s.readyState===1))return error(503,"Home server offline");
+  if(!canLaunch(snapshot,origins,app))return error(403,"Native application not enabled on host");
   if (u.pathname==="/exchange" && request.method==="POST") {
     const token=await request.text();
     if (!TOKEN.test(token)) return error(401,"Invalid grant");
@@ -110,7 +120,7 @@ export async function nativeFetch(host, request) {
   if(!result) return error(504,"Home application did not respond");
   // Revocation also invalidates requests that were in flight.
   if(!await store.transaction(async tx=>validDevice(tx,await tx.get(key)))) return error(401,"Session revoked");
-  return upstreamResponse(result,origins[app],app==="radarr"?7878:8989,raw.path,raw.method);
+  return upstreamResponse(result,origins[app],catalog[app].port,raw.path,raw.method);
 }
 export function filterRequestHeaders(input) {
   const output={};

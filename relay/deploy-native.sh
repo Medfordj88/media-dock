@@ -7,7 +7,8 @@ SUBDOMAIN=${1:?Usage: bash deploy-native.sh workers-dev-subdomain}
 [[ "$HOST_ID" =~ ^[a-f0-9]{64}$ && "$SUBDOMAIN" =~ ^[a-z0-9-]+$ ]] || exit 1
 # The portal's existing namespace/migration is preserved.
 npx --yes wrangler deploy --var "NATIVE_HOST_ID:$HOST_ID" --var "NATIVE_SUBDOMAIN:$SUBDOMAIN"
-for APP in radarr sonarr; do
+APPS=$(node -e 'console.log(Object.keys(JSON.parse(require("fs").readFileSync("apps.json","utf8"))).join(" "))')
+for APP in $APPS; do
     CONFIG=$(mktemp --suffix=.toml "$PWD/.native-$APP-XXXXXX")
     trap 'rm -f "$CONFIG"' EXIT
     cat > "$CONFIG" <<EOF

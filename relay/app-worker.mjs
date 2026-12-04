@@ -1,9 +1,9 @@
-import {APP_NAMES, APP_COOKIE, error, safeBrowserRequest, safePath, stripRelayCookies} from "./native.mjs";
+import {APP_NAMES, catalog, APP_COOKIE, error, safeBrowserRequest, safePath, stripRelayCookies} from "./native.mjs";
 import {TOKEN, readCookie, randomToken} from "./protocol.mjs";
 const MAX_REQUEST=1024*1024;
-function connectPage(){
+function connectPage(app){
   const nonce=randomToken();
-  return new Response('<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><title>Media Dock</title><p id="msg">Opening application…</p><script nonce="'+nonce+'">async function go(){const t=location.hash.slice(1);history.replaceState(null,"",location.pathname);try{const r=await fetch("/_md/exchange",{method:"POST",body:t});if(!r.ok)throw Error();location.replace("/");}catch{document.getElementById("msg").textContent="Return to Media Dock and reopen this application.";}}go();</script>',{headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","Referrer-Policy":"no-referrer","Content-Security-Policy":"default-src 'none'; script-src 'nonce-"+nonce+"'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'"}});
+  return new Response('<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><title>Media Dock</title><p id="msg">Opening application…</p><script nonce="'+nonce+'">async function go(){const t=location.hash.slice(1);history.replaceState(null,"",location.pathname);try{const r=await fetch("/_md/exchange",{method:"POST",body:t});if(!r.ok)throw Error();location.replace('+JSON.stringify(catalog[app].entry||"/")+');}catch{document.getElementById("msg").textContent="Return to Media Dock and reopen this application.";}}go();</script>',{headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","Referrer-Policy":"no-referrer","Content-Security-Policy":"default-src 'none'; script-src 'nonce-"+nonce+"'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'"}});
 }
 async function limitedBody(request) {
   if(!request.body) return new Uint8Array();
@@ -17,7 +17,7 @@ export default {async fetch(request,env){
   if(!APP_NAMES.includes(app)||!TOKEN.test(id||"")||u.origin!==env.APP_ORIGIN)return error(404,"Not found");
   const stub=env.HOSTS.get(env.HOSTS.idFromName(id));
   const internal={"X-MD-App":app,"X-MD-Host":id};
-  if(u.pathname==="/_md/connect"&&request.method==="GET")return connectPage();
+  if(u.pathname==="/_md/connect"&&request.method==="GET")return connectPage(app);
   if(u.pathname==="/_md/exchange"&&request.method==="POST"){
     if(request.headers.get("Origin")!==u.origin)return error(403,"Forbidden");
     let body;try{body=await limitedBody(request);}catch{return error(413,"Request too large");}
