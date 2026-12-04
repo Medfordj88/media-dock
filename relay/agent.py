@@ -62,8 +62,9 @@ def request(settings, action, body=""):
     with build_opener(NoRedirect()).open(req, timeout=15) as result:
         return json.load(result)
 
-def snapshot(services, native=()):
+def snapshot(services, native=(), relay_only=()):
     allowed = set(native)
+    consent = set(relay_only) & allowed
     def check(service):
         name, port = service
         try:
@@ -73,17 +74,18 @@ def snapshot(services, native=()):
             reachable = False
         result = {"name": name, "reachable": reachable}
         app = matching_app(name, port)
-        if reachable and app in allowed and login_required(port, app):
+        if reachable and app in allowed and (app in consent or login_required(port, app)):
             result["native"] = app
         return result
     with ThreadPoolExecutor(max_workers=8) as workers:
         return list(workers.map(check, services))
 
-def run(settings, native=()):
+def run(settings, native=(), relay_only=()):
     import websocket
     origin = settings["origin"]
     endpoint = "wss://" + urlsplit(origin).netloc + "/h/" + host_id(settings["secret"]) + "/agent"
     allowed = set(native)
+    consent = set(relay_only) & allowed
     configured = {(name.lower(), port) for name, port in settings["services"]}
     for app in allowed:
         if app not in PORTS or (app, PORTS[app]) not in configured:
@@ -92,7 +94,7 @@ def run(settings, native=()):
     slots = BoundedSemaphore(16)
     def forward(connection, message):
         try:
-            answer = proxy(message, allowed, origin)
+            answer = proxy(message, allowed, origin, consent)
             connection.send(json.dumps({"type":"http-result","id":message["id"],**answer}))
         except Exception:
             pass  # Never print request data, credentials or cookies.
@@ -113,7 +115,7 @@ def run(settings, native=()):
             while True:
                 now = time.monotonic()
                 if now >= next_send:
-                    ws.send(json.dumps(snapshot(settings["services"], allowed)))
+                    ws.send(json.dumps(snapshot(settings["services"], allowed, consent)))
                     next_send = now + 45
                     delay = 1
                 try:
@@ -164,7 +166,7 @@ def main():
     if args.command == "run":
         run(settings, args.native)
     elif args.command == "run-configured":
-        run(settings, settings.get("native", []))
+        run(settings, settings.get("native", []), settings.get("relay_only", []))
     elif args.command == "devices":
         print(json.dumps(request(settings, "devices")))
     elif args.command == "revoke-device":

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {appOrigins,canLaunch,APP_NAMES,catalog,safePath,safeBrowserRequest,stripRelayCookies,cleanCookie,safeLocation,filterRequestHeaders,upstreamResponse} from "./native.mjs";
+import {appOrigins,canLaunch,APP_NAMES,catalog,nativeFetch,makeGrant,acceptResponse,safePath,safeBrowserRequest,stripRelayCookies,cleanCookie,safeLocation,filterRequestHeaders,upstreamResponse} from "./native.mjs";
 const id="a".repeat(64);
 test("dedicated origins only for explicitly selected host",()=>{
  const env={NATIVE_HOST_ID:id,NATIVE_SUBDOMAIN:"mediadock"};
@@ -62,4 +62,31 @@ test("all catalog applications have separate origins and require advertised opt-
  assert.equal(canLaunch({services:[{name:"ROMM",reachable:true,native:"romm"}]},apps,"romm"),true);
  assert.equal(canLaunch({services:[{name:"ROMM",reachable:false,native:"romm"}]},apps,"romm"),false);
  assert.equal(canLaunch({services:[{name:"Unknown",reachable:true,native:"unknown"}]},apps,"unknown"),false);
+});
+
+test("unpaired and revoked devices cannot forward even a relay-only application",async()=>{
+ const data=new Map(), env={NATIVE_HOST_ID:id,NATIVE_SUBDOMAIN:"mediadock"};
+ const store={get:async k=>data.get(k),put:async(k,v)=>data.set(k,v),delete:async k=>data.delete(k),transaction:async fn=>fn(store)};
+ let forwarded=0;
+ const ws={readyState:1,send(raw){forwarded++;const msg=JSON.parse(raw);acceptResponse(host,ws,{id:msg.id,status:200,headers:[],body:btoa("local")});}};
+ const host={env,ctx:{storage:store,getWebSockets:()=>[ws]},pending:new Map()};
+ data.set("snapshot",{time:Date.now(),services:[{name:"Lidarr",reachable:true,native:"lidarr"}]});
+ const internal={"X-MD-App":"lidarr","X-MD-Host":id};
+ const request=(session)=>new Request("https://md-internal.invalid/request",{method:"POST",headers:{...internal,"X-MD-Session":session},body:JSON.stringify({method:"GET",path:"/",body:"",headers:{}})});
+ assert.equal((await nativeFetch(host,request("f".repeat(64)))).status,401);
+ assert.equal(forwarded,0);
+ const deviceKey="device:"+"c".repeat(64),device={generation:"initial",expires:Date.now()+60000};
+ data.set(deviceKey,device);
+ const grant=await makeGrant(host,"lidarr",appOrigins(env,id).lidarr,deviceKey,device);
+ const token=new URL((await grant.json()).url).hash.slice(1);
+ const exchange=()=>new Request("https://md-internal.invalid/exchange",{method:"POST",headers:internal,body:token});
+ const accepted=await nativeFetch(host,exchange());
+ assert.equal(accepted.status,200);
+ const session=accepted.headers.get("Set-Cookie").split(";")[0].split("=")[1];
+ assert.equal((await nativeFetch(host,exchange())).status,401);
+ assert.equal((await nativeFetch(host,request(session))).status,200);
+ assert.equal(forwarded,1);
+ data.delete(deviceKey);
+ assert.equal((await nativeFetch(host,request(session))).status,401);
+ assert.equal(forwarded,1);
 });

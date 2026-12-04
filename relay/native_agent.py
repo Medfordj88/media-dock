@@ -61,7 +61,7 @@ def result(status, message=b""):
     return {"status": status, "headers": [["Content-Type", "text/plain; charset=utf-8"]],
             "body": base64.b64encode(message).decode("ascii")}
 
-def proxy(message, allowed, origin):
+def proxy(message, allowed, origin, relay_only=()):
     app = message.get("app")
     if app not in allowed or app not in PORTS:
         return result(403, b"Native application not enabled on host")
@@ -69,8 +69,8 @@ def proxy(message, allowed, origin):
     expected = origin.replace("media-dock-relay.", "media-dock-" + app + ".", 1)
     if message.get("origin") != expected or not safe_path(message.get("path")) or message.get("method") not in METHODS:
         return result(403, b"Invalid application request")
-    # Enforce the native login requirement, not just initial opt-in.
-    if not login_required(port, app):
+    # Preserve native login by default; only explicit owner consent permits relay-only access.
+    if app not in relay_only and not login_required(port, app):
         return result(403, b"Enable native application authentication (including local connections)")
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=12)
     try:

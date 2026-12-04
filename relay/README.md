@@ -153,3 +153,17 @@ security audit. Do not expose native dashboards that have local auth bypasses.
 Offline or unverified apps do not prevent the agent from starting. The agent
 rechecks login eligibility in its status snapshots and again before forwarding;
 selecting an app is not enough to expose it until those checks succeed.
+
+
+## One-list sharing and relay-only authorization
+
+The desktop now uses one selection list. Existing native login enforcement
+remains the default. The explicit "Allow access using Media Dock pairing
+alone" checkbox authorizes the selected catalog apps even without a verified
+native login. Consent is saved only for the selected applications when
+Enable / Apply is pressed. Unknown applications remain status-only. Existing
+application authentication is unchanged. Anyone with a paired device can
+fully control the selected apps; do not share with untrusted users. The
+relay is trusted with the proxied content, and this is still a single-host
+preview. The owner should verify revocation and unauthenticated access on
+the live deployment before relying on relay-only access.

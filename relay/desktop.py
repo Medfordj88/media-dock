@@ -27,7 +27,7 @@ def local_services(config):
             continue
     return out[:64]
 
-def settings_for(services, native):
+def settings_for(services, native, allow_relay_only=False):
     if agent.CONFIG.exists():
         settings = agent.load()
         if settings["origin"] != ORIGIN:
@@ -36,6 +36,7 @@ def settings_for(services, native):
         settings = {"origin": ORIGIN, "secret": secrets.token_hex(32)}
     settings["services"] = list(services)
     settings["native"] = list(native)
+    settings["relay_only"] = list(native) if allow_relay_only is True else []
     return settings
 
 def save(settings):
@@ -55,7 +56,7 @@ def systemctl(*args, check=True):
 def active():
     return systemctl("is-active","--quiet",UNIT,check=False).returncode == 0
 
-def enable(services,native):
+def enable(services,native,allow_relay_only=False):
     import websocket  # Verify dependency before changing config.
     if not services:
         raise ValueError("Select at least one local application")
@@ -63,7 +64,7 @@ def enable(services,native):
     for app in native:
         if app not in PORTS or (app,PORTS[app]) not in configured:
             raise ValueError(f"{app}: native application does not match the selected local service")
-    settings=settings_for(services,native)
+    settings=settings_for(services,native,allow_relay_only)
     save(settings)
     # Development preview uses the current checkout, never changes the stable install.
     script=str(Path(agent.__file__).resolve()).replace("%","%%").replace("\\","\\\\").replace('"','\\"')

@@ -1222,33 +1222,30 @@ class MediaDock:
         except (OSError, ValueError):
             pass
         previously = {tuple(s) for s in current.get("services", [])}
-        main.append(label("Share application status", "section-title"))
-        scroll = Gtk.ScrolledWindow(min_content_height=110, max_content_height=190, propagate_natural_height=True)
+        main.append(label("Shared applications", "section-title"))
+        main.append(label("Selected supported apps can be opened from paired devices. Other apps show status only.", "form-help"))
+        scroll = Gtk.ScrolledWindow(min_content_height=130, max_content_height=230, propagate_natural_height=True)
         apps = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         scroll.set_child(apps)
         for name, port in relay.local_services(self.config):
-            check = Gtk.CheckButton(label=name)
-            check.set_active((name,port) in previously if current else False)
+            app = relay.matching_app(name, port)
+            check = Gtk.CheckButton(label=name if app else name + " (status only)")
+            check.set_active((name,port) in previously)
             apps.append(check)
             choices.append((name,port,check))
         main.append(scroll)
-        native = {}
-        main.append(label("Native dashboards (experimental; this server only)", "section-title"))
-        native_scroll = Gtk.ScrolledWindow(min_content_height=100, max_content_height=180, propagate_natural_height=True)
-        native_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        native_scroll.set_child(native_box)
-        for service_name, port, status_check in choices:
-            app = relay.matching_app(service_name, port)
-            if not app or app in native:
-                continue
-            check = Gtk.CheckButton(label=service_name + " web interface")
-            check.set_active(app in current.get("native", []) and status_check.get_active())
-            native[app] = check
-            native_box.append(check)
-            check.connect("toggled", lambda widget, status=status_check: status.set_active(True) if widget.get_active() else None)
-            status_check.connect("toggled", lambda widget, native_check=check: native_check.set_active(False) if not widget.get_active() else None)
-        main.append(native_scroll)
-        main.append(label("Only reachable apps with verified native login are clickable.", "form-help"))
+        selection = Gtk.Box(spacing=6)
+        for caption, selected in (("Select all", True), ("Deselect all", False)):
+            b = Gtk.Button(label=caption)
+            b.connect("clicked", lambda _, value=selected: [c.set_active(value) for _,_,c in choices])
+            selection.append(b)
+        main.append(selection)
+        consent = Gtk.CheckButton(label="Allow access using Media Dock pairing alone")
+        consent.set_active(bool(current.get("relay_only")))
+        main.append(consent)
+        warning = label("If enabled, every selected supported app may be fully controlled by any paired device, even when its own login is disabled or unverified. Only pair trusted devices. Existing app logins are not removed. This preview still uses a trusted hosted relay.", "form-help")
+        warning.set_wrap(True)
+        main.append(warning)
         name = self.add_field(main, "New device name", "Phone")
         qr = Gtk.Picture()
         qr.set_size_request(180,180)
@@ -1327,8 +1324,9 @@ class MediaDock:
             execute(query, refresh_result)
         def enable(_):
             selected = [(n,p) for n,p,c in choices if c.get_active()]
-            allowed = [app for app,c in native.items() if c.get_active()]
-            execute(lambda: (relay.enable(selected,allowed),query())[1],refresh_result)
+            allowed = sorted({app for n,p in selected if (app := relay.matching_app(n,p))})
+            approved = consent.get_active()
+            execute(lambda: (relay.enable(selected,allowed,approved),query())[1],refresh_result)
         def disable(_):
             execute(lambda: (relay.disable(),query())[1],refresh_result)
         def pair_device(_):
