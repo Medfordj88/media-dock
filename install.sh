@@ -126,6 +126,10 @@ fi
 if systemctl --user is-active --quiet media-dock-remote.service 2>/dev/null; then
   systemctl --user restart media-dock-remote.service || true
 fi
+# Start the local recorder by default; respect a previous explicit disable.
+if ! /usr/bin/python3 "$INSTALL_DIR/config.py" --flight-install; then
+  echo "Flight Recorder could not start; use its Start recording control after login." >&2
+fi
 printf '\nInstalled Media Dock, Stack Flow and two desktop widget modes.\n'
 printf 'Wallpaper: gtk-launch media-dock-wallpaper\n'
 printf 'Stack Flow: gtk-launch media-dock-stack-flow\n'

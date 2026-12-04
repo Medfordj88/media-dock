@@ -1149,9 +1149,275 @@ def remote_service_unit():
     subprocess.run(["systemctl", "--user", "enable", "--now", unit.name], check=True)
     subprocess.run(["systemctl", "--user", "restart", unit.name], check=True)
 
+
+# --- Flight Recorder: local, read-only monitoring ---
+import sqlite3
+import hashlib
+import stat
+from contextlib import closing
+
+FR_DIR = Path.home() / ".local/state/media-dock/flight-recorder"
+FR_UNIT = "media-dock-flight-recorder.service"
+FR_RETENTION = 90 * 86400
+FR_INTERVAL = 60
+
+def fr_db(path=None):
+    path = Path(path) if path is not None else FR_DIR / "events.sqlite3"
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # Restrict the directory as well as the database and temporary journals.
+    path.parent.chmod(0o700)
+    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    os.close(fd)
+    path.chmod(0o600)
+    db = sqlite3.connect(path, timeout=8)
+    try:
+        db.execute("PRAGMA busy_timeout=8000")
+        db.execute("PRAGMA max_page_count=64000")
+        db.executescript("""
+            CREATE TABLE IF NOT EXISTS fr_event (
+                id INTEGER PRIMARY KEY, ts REAL NOT NULL, category TEXT NOT NULL,
+                subject TEXT NOT NULL, detail TEXT NOT NULL, event_key TEXT UNIQUE);
+            CREATE INDEX IF NOT EXISTS fr_event_ts ON fr_event(ts);
+            CREATE TABLE IF NOT EXISTS fr_state (
+                key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        """)
+        return db
+    except Exception:
+        db.close()
+        raise
+
+def fr_get(db, key, default=None):
+    row = db.execute("SELECT value FROM fr_state WHERE key=?", (key,)).fetchone()
+    return json.loads(row[0]) if row else default
+
+def fr_set(db, key, value):
+    db.execute("INSERT OR REPLACE INTO fr_state VALUES (?,?)",
+               (key, json.dumps(value, sort_keys=True)))
+
+def fr_add(db, category, subject, detail, ts=None, event_key=None):
+    db.execute("INSERT OR IGNORE INTO fr_event(ts,category,subject,detail,event_key) VALUES (?,?,?,?,?)",
+               (time.time() if ts is None else ts, category, str(subject)[:300],
+                str(detail)[:1500], event_key))
+
+def fr_prune(db, now):
+    db.execute("DELETE FROM fr_event WHERE ts < ?", (now - FR_RETENTION,))
+    db.execute("DELETE FROM fr_event WHERE id IN (SELECT id FROM fr_event ORDER BY id DESC LIMIT -1 OFFSET 100000)")
+
+def fr_command(*args):
+    p = subprocess.run(args, text=True, capture_output=True, timeout=15)
+    if p.returncode:
+        raise RuntimeError("Monitoring command failed")
+    return p.stdout
+
+def fr_compose_hash(path):
+    # No raw configuration, environment variables, or application logs saved.
+    try:
+        path = Path(path)
+        if path.is_symlink() or not path.is_file():
+            return None
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as f:
+            meta = os.fstat(f.fileno())
+            if not stat.S_ISREG(meta.st_mode) or meta.st_uid != os.getuid() or meta.st_size > 2 * 1024 * 1024:
+                return None
+            data = f.read(2 * 1024 * 1024 + 1)
+            return hashlib.sha256(data).hexdigest() if len(data) <= 2 * 1024 * 1024 else None
+    except OSError:
+        return None
+
+def fr_collect():
+    result = {}
+    try:
+        result["system"] = {"boot": Path("/proc/sys/kernel/random/boot_id").read_text().strip()}
+    except OSError:
+        pass
+    try:
+        mounts = {}
+        for line in Path("/proc/self/mountinfo").read_text().splitlines():
+            pre, post = line.split(" - ", 1)
+            fields = pre.split()
+            path = decode_mount_path(fields[4])
+            fs = post.split()[0]
+            if path == "/" or path.startswith(("/mnt/", "/media/", "/run/media/")) or fs in ("nfs", "nfs4", "cifs", "smb3"):
+                mounts[path] = fs
+        result["storage"] = mounts
+        disk = {}
+        for path in mounts:
+            try:
+                # Avoid a direct filesystem call in the recorder on a stale network mount.
+                if mounts[path] in ("nfs", "nfs4", "cifs", "smb3", "fuse.sshfs"):
+                    continue
+                blocks, available = map(int, fr_command("stat", "-f", "-c", "%b %a", "--", path).split())
+                if blocks:
+                    disk[path] = "low (less than 10% free)" if available / blocks < .10 else "normal"
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+                continue
+        result["disk"] = disk
+    except (OSError, ValueError, IndexError):
+        pass
+    try:
+        ids = fr_command("docker", "ps", "-aq").split()
+        containers, configs = {}, {}
+        fmt = ('{{json .Name}}\t{{json .State.Status}}\t{{if .State.Health}}{{json .State.Health.Status}}{{else}}null{{end}}\t'
+               '{{json .Image}}\t{{json .HostConfig.NetworkMode}}\t'
+               '{{json (index .Config.Labels "com.docker.compose.project")}}\t'
+               '{{json (index .Config.Labels "com.docker.compose.project.config_files")}}\t'
+               '{{json .RestartCount}}')
+        for start in range(0, len(ids), 80):
+            for line in fr_command("docker", "inspect", "--format", fmt, *ids[start:start+80]).splitlines():
+                name, state, health, image, network, project, files, restarts = map(json.loads, line.split("\t"))
+                # Do not retain healthcheck command output, labels, secrets or raw inspect data.
+                containers[name.lstrip("/")] = {"state": state,
+                    "health": health,
+                    "image": image, "network": network, "project": project,
+                    "restarts": restarts}
+                for filename in (files or "").split(","):
+                    if filename and filename not in configs:
+                        digest = fr_compose_hash(filename)
+                        if digest is not None:
+                            configs[filename] = digest
+        result["docker"] = containers
+        result["compose"] = configs
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        # Missing observations are unknown, not proof containers disappeared.
+        pass
+    return result
+
+def fr_diff(db, old, new, now):
+    for category, values in new.items():
+        if category not in old:
+            continue
+        prior = old[category]
+        for name in sorted(set(prior) | set(values)):
+            if name not in values:
+                fr_add(db, category, name, "No longer observed", now)
+            elif name not in prior:
+                fr_add(db, category, name, "Newly observed", now)
+            elif prior[name] != values[name]:
+                if category == "compose":
+                    detail = "Configuration fingerprint changed"
+                elif category == "docker":
+                    detail = "; ".join(f"{k}: {prior[name].get(k)} → {v}" for k, v in values[name].items() if prior[name].get(k) != v)
+                else:
+                    detail = f"{prior[name]} → {values[name]}"
+                fr_add(db, category, name, detail, now)
+
+def fr_docker_events(db, since, until):
+    # Docker retains only a limited recent event buffer. Poll overlapping windows
+    # and deduplicate; this is not a guarantee of complete historical coverage.
+    fmt = '{{json .TimeNano}}\t{{json .Action}}\t{{json .Actor.ID}}\t{{json (index .Actor.Attributes "name")}}'
+    raw = fr_command("docker", "events", "--since", str(max(0, int(since))),
+                     "--until", str(int(until)), "--filter", "type=container", "--format", fmt)
+    for line in raw.splitlines():
+        try:
+            nano, action, cid, name = map(json.loads, line.split("\t"))
+            if action not in ("create", "start", "stop", "die", "kill", "restart", "destroy", "oom", "pause", "unpause") and action not in ("health_status: healthy", "health_status: unhealthy", "health_status: starting"):
+                continue
+            fr_add(db, "docker-event", name or cid[:12], action, nano / 1e9,
+                   f"{nano}:{cid}:{action}")
+        except (ValueError, TypeError, AttributeError):
+            continue
+
+def fr_record_once(db, current, now):
+    previous = fr_get(db, "snapshot", {})
+    missing = sorted(set(("system", "storage", "disk", "docker", "compose")) - set(current))
+    if fr_get(db, "missing") != missing:
+        fr_add(db, "recorder", "Coverage",
+               "Unavailable: " + ", ".join(missing) if missing else "All snapshot sources available", now)
+    fr_diff(db, previous, current, now)
+    # Preserve the prior observations of a temporarily unavailable source.
+    fr_set(db, "snapshot", {**previous, **current})
+    fr_set(db, "missing", missing)
+    fr_set(db, "heartbeat", now)
+    fr_prune(db, now)
+
+def fr_run():
+    with closing(fr_db()) as db:
+        with db:
+            fr_add(db, "recorder", "Flight Recorder", "Recording session started")
+        last_sample = 0
+        while True:
+            now = time.time()
+            if now - last_sample >= FR_INTERVAL or not last_sample:
+                current = fr_collect()
+                with db:
+                    fr_record_once(db, current, time.time())
+                last_sample = time.time()
+            # Use a short past window on first launch rather than claiming old history.
+            until = time.time() - 1
+            since = fr_get(db, "event_cursor", until - 15)
+            try:
+                with db:
+                    fr_docker_events(db, max(since - 2, until - FR_RETENTION), until)
+                    fr_set(db, "event_cursor", until)
+                    if fr_get(db, "event_source") != "available":
+                        fr_add(db, "recorder", "Docker events", "Event source available")
+                    fr_set(db, "event_source", "available")
+            except (OSError, RuntimeError, subprocess.SubprocessError):
+                with db:
+                    if fr_get(db, "event_source") != "unavailable":
+                        fr_add(db, "recorder", "Docker events", "Event source unavailable; history may be incomplete")
+                    fr_set(db, "event_source", "unavailable")
+            time.sleep(10)
+
+def fr_mark_working(path=None):
+    with closing(fr_db(path)) as db, db:
+        heartbeat = fr_get(db, "heartbeat", 0)
+        if time.time() - heartbeat > 150 or fr_get(db, "missing", ["unknown"]):
+            raise RuntimeError("Wait for a fresh, complete snapshot before marking working.")
+        fr_set(db, "baseline", {"ts": time.time(), "snapshot": fr_get(db, "snapshot", {})})
+        fr_add(db, "baseline", "Known-good reference", "User marked the current observed configuration as working")
+
+def fr_timeline(query="", category="", path=None):
+    with closing(fr_db(path)) as db:
+        rows = db.execute("""SELECT ts,category,subject,detail FROM fr_event
+            WHERE (?='' OR category=?) AND
+            (instr(lower(subject),lower(?)) OR instr(lower(detail),lower(?)) OR instr(lower(category),lower(?)))
+            ORDER BY ts DESC,id DESC LIMIT 500""", (category, category, query, query, query)).fetchall()
+        baseline = fr_get(db, "baseline")
+        current = fr_get(db, "snapshot", {})
+        changes = []
+        if baseline:
+            for kind, values in baseline["snapshot"].items():
+                for name in sorted(set(values) | set(current.get(kind, {}))):
+                    if values.get(name) != current.get(kind, {}).get(name):
+                        changes.append(f"{kind}: {name}")
+            for kind in sorted(set(current) - set(baseline["snapshot"])):
+                changes.append(f"{kind}: newly observed")
+        return {"rows": rows, "heartbeat": fr_get(db, "heartbeat", 0),
+                "missing": fr_get(db, "missing", ["waiting for first snapshot"]) + (["Docker events"] if fr_get(db, "event_source") == "unavailable" else []),
+                "baseline": baseline["ts"] if baseline else None, "changes": changes}
+
+def fr_service(action):
+    import sys
+    unit = Path.home() / ".config/systemd/user" / FR_UNIT
+    marker = FR_DIR / "disabled"
+    FR_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if action == "disable":
+        marker.touch(mode=0o600)
+        subprocess.run(["systemctl", "--user", "disable", "--now", FR_UNIT], check=True, timeout=30)
+        return
+    if action == "install" and marker.exists():
+        return
+    unit.parent.mkdir(parents=True, exist_ok=True)
+    unit.write_text("[Unit]\nDescription=Media Dock Flight Recorder\n"
+        "[Service]\nType=simple\nExecStart=/usr/bin/python3 %h/.local/share/media-dock/config.py --flight-run\n"
+        "Restart=on-failure\nRestartSec=15\nUMask=0077\nNoNewPrivileges=true\n"
+        "[Install]\nWantedBy=default.target\n", encoding="utf-8")
+    subprocess.run(["systemctl", "--user", "daemon-reload"], check=True, timeout=30)
+    subprocess.run(["systemctl", "--user", "enable", "--now", FR_UNIT], check=True, timeout=30)
+    if action == "enable":
+        marker.unlink(missing_ok=True)
+    subprocess.run(["systemctl", "--user", "restart", FR_UNIT], check=True, timeout=30)
+
+
 if __name__ == "__main__":
     import sys
-    if sys.argv[1:] == ["--chatgpt-bridge"]:
+    if sys.argv[1:] == ["--flight-run"]:
+        fr_run()
+    elif len(sys.argv) == 2 and sys.argv[1] in ("--flight-enable", "--flight-disable", "--flight-install"):
+        fr_service(sys.argv[1].removeprefix("--flight-"))
+    elif sys.argv[1:] == ["--chatgpt-bridge"]:
         bridge_run()
 
     elif sys.argv[1:] == ["--remote-run"]:

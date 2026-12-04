@@ -432,3 +432,40 @@ Visit the portal HTTPS URL to sign in and open an authorized app. Use
 where offered. The portal polls tunnel status after a disruption. It serves
 the portal, status and install assets only after authentication. Native
 dashboards may present their own sign-in and browser-specific behavior.
+
+
+## Flight Recorder (0.6.0)
+
+Open **Flight Recorder** in the main dashboard. The local systemd user service
+starts after installation and normally runs even when the dashboard is closed.
+It runs during the user session; recording before login requires separately
+configured systemd user lingering. Stop recording from the panel to opt out;
+that preference is preserved on upgrades. Start recording to resume.
+
+The timeline records Docker lifecycle/health events from the daemon's limited
+recent event buffer, observed container state/image/network/restart changes,
+mount appearance/disappearance, local disk space threshold crossings (10% free),
+boot ID changes, and SHA-256 fingerprints of readable user-owned Compose files
+identified by container labels. Snapshots are sampled every 60 seconds plus
+probe time; Docker events are polled about every 10 seconds plus probe time.
+Missing coverage is marked unknown rather than as an outage. History before
+installation or while the recorder was off is not guaranteed. Rapid changes
+between snapshots or events evicted from Docker's buffer may be missed.
+
+Mark as working saves a user-asserted reference, not a verified end-to-end health
+check. Compare known-good shows the observed items that changed. Correlation,
+application-specific failure diagnosis, automated repairs, remote access and
+configuration restoration are not part of this recorder release.
+
+Data remains in a private local SQLite file under
+`~/.local/state/media-dock/flight-recorder/`. No API credentials, environment
+variables, raw Compose contents, healthcheck logs, or external telemetry are
+collected. Local paths, container names and image IDs are retained; treat the
+database as private. Event rows are pruned to 90 days and 100,000 records;
+SQLite's configured page cap is about 250 MiB at the default page size (temporary
+journals are separate). Known-good and latest snapshots remain until replaced.
+Uninstall stops the service but keeps history. Delete that directory manually
+only after stopping the recorder if you want to erase its history.
+
+Diagnostics: `journalctl --user -u media-dock-flight-recorder.service -n 50`.
+The recorder never modifies Docker containers, volumes, or Compose files.

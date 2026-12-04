@@ -301,6 +301,7 @@ class MediaDock:
         action("Wallpaper widget", "Start the Conky wallpaper monitor", lambda _: self.launch_tool("wallpaper_widget.py", "--start"))
         action("Docker updates", "Check and update Docker containers with live progress", lambda _: self.open_docker_updates())
         action("Automation center", "Monitor and manage discovered scripts and services", lambda _: self.open_automation_center())
+        action("Flight Recorder", "Investigate what changed on your media server", lambda _: self.open_flight_recorder())
         toolbar.append(actions)
 
         self.search = Gtk.SearchEntry()
@@ -359,6 +360,13 @@ class MediaDock:
             return
         from automation_center import AutomationCenter
         self.automation_center = AutomationCenter(self)
+
+    def open_flight_recorder(self):
+        panel = getattr(self, "flight_recorder_panel", None)
+        if panel and not panel.closed:
+            panel.window.present()
+            return
+        self.flight_recorder_panel = FlightRecorderPanel(self)
 
     def open_widget(self):
         self.launch_tool("widget.py")
@@ -2035,6 +2043,184 @@ class DockerUpdatePanel:
             self.last_journal_refresh = now
             self.show_journal()
         return True
+
+
+
+class FlightRecorderPanel:
+    """Read-only local event timeline and user-defined known-good reference."""
+    def __init__(self, owner):
+        from config import fr_timeline, fr_mark_working, fr_service
+        self.owner = owner
+        self.read = fr_timeline
+        self.mark = fr_mark_working
+        self.service = fr_service
+        self.closed = False
+        self.busy = False
+        self.generation = 0
+        self.window = Gtk.ApplicationWindow(application=owner.app, title="Media Dock — Flight Recorder")
+        self.window.set_default_size(1000, 680)
+        self.window.connect("close-request", self.close)
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        root.set_margin_top(18)
+        root.set_margin_bottom(18)
+        root.set_margin_start(20)
+        root.set_margin_end(20)
+        self.window.set_child(root)
+        root.append(label("Flight Recorder", "form-heading"))
+        self.status = label("Reading local recorder…", "form-help")
+        self.status.set_wrap(True)
+        root.append(self.status)
+        self.baseline = label("No known-good reference yet.", "form-help")
+        self.baseline.set_wrap(True)
+        root.append(self.baseline)
+        controls = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.search = Gtk.SearchEntry()
+        self.search.set_placeholder_text("Search events")
+        self.search.set_hexpand(True)
+        self.search.connect("search-changed", lambda _: self.refresh())
+        controls.append(self.search)
+        self.categories = ["", "docker-event", "docker", "storage", "disk", "compose", "system", "recorder", "baseline"]
+        self.filter = Gtk.DropDown.new_from_strings(["All events", "Docker events", "Container changes", "Mounts", "Disk space", "Compose configuration", "System", "Recorder", "Known-good markers"])
+        self.filter.connect("notify::selected", lambda *_: self.refresh())
+        controls.append(self.filter)
+        root.append(controls)
+        actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        for title, callback in (
+            ("Refresh", lambda: self.refresh()),
+            ("Mark as working", lambda: self.confirm("Mark current observations as known-good?", self.mark)),
+            ("Compare known-good", self.compare),
+            ("Start recording", lambda: self.run_action(lambda: self.service("enable"))),
+            ("Stop recording", lambda: self.confirm("Stop recording future changes? Existing history will be kept.", lambda: self.service("disable"))),
+        ):
+            button = Gtk.Button(label=title)
+            button.connect("clicked", lambda _, cb=callback: cb())
+            actions.append(button)
+        root.append(actions)
+        self.output = Gtk.TextView()
+        self.output.set_editable(False)
+        self.output.set_cursor_visible(False)
+        self.output.set_monospace(True)
+        self.output.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_vexpand(True)
+        scroll.set_child(self.output)
+        root.append(scroll)
+        self.changes = []
+        self.baseline_time = None
+        self.window.present()
+        self.refresh()
+        self.timer = GLib.timeout_add_seconds(15, self.refresh)
+
+    def close(self, *_):
+        self.closed = True
+        if getattr(self, "timer", None):
+            GLib.source_remove(self.timer)
+            self.timer = None
+        return False
+
+    def refresh(self):
+        if self.closed:
+            return False
+        self.generation += 1
+        generation = self.generation
+        query = self.search.get_text()
+        index = self.filter.get_selected()
+        category = self.categories[index] if index < len(self.categories) else ""
+        future = self.owner.executor.submit(self.read, query, category)
+        future.add_done_callback(lambda f: GLib.idle_add(self.render, generation, f))
+        return True
+
+    def render(self, generation, future):
+        if self.closed or generation != self.generation:
+            return False
+        try:
+            result = future.result()
+        except Exception as exc:
+            self.status.set_text("Recorder unavailable: " + str(exc))
+            return False
+        heartbeat = result["heartbeat"]
+        fresh = heartbeat and time.time() - heartbeat <= 150
+        status = "Recent recorder heartbeat" if fresh else "Not recording or waiting for a fresh snapshot"
+        if heartbeat:
+            status += " · last snapshot " + time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(heartbeat))
+        if result["missing"]:
+            status += " · unavailable: " + ", ".join(result["missing"])
+        self.status.set_text(status)
+        self.baseline_time = result["baseline"]
+        self.changes = result["changes"]
+        if self.baseline_time:
+            self.baseline.set_text("Known-good reference: " + time.strftime("%Y-%m-%d %H:%M", time.localtime(self.baseline_time)) + f" · {len(self.changes)} changed observed items")
+        else:
+            self.baseline.set_text("No known-good reference. Mark as working when your stack is operating correctly.")
+        lines = []
+        for ts, category, subject, detail in result["rows"]:
+            stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts))
+            lines.append(f"{stamp}  [{category}]  {subject}\n    {detail}")
+        self.output.get_buffer().set_text("\n\n".join(lines) or "No matching events recorded yet.")
+        return False
+
+    def confirm(self, message, action):
+        dialog = Gtk.Window(title="Flight Recorder", transient_for=self.window, modal=True)
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        body.set_margin_top(16)
+        body.set_margin_bottom(16)
+        body.set_margin_start(16)
+        body.set_margin_end(16)
+        note = label(message, "form-help")
+        note.set_wrap(True)
+        body.append(note)
+        buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        cancel = Gtk.Button(label="Cancel")
+        cancel.connect("clicked", lambda _: dialog.close())
+        proceed = Gtk.Button(label="Confirm")
+        proceed.connect("clicked", lambda _: (dialog.close(), self.run_action(action)))
+        buttons.append(cancel)
+        buttons.append(proceed)
+        body.append(buttons)
+        dialog.set_child(body)
+        dialog.present()
+
+    def run_action(self, action):
+        if self.busy or self.closed:
+            return
+        self.busy = True
+        future = self.owner.executor.submit(action)
+        future.add_done_callback(lambda f: GLib.idle_add(self.action_done, f))
+
+    def action_done(self, future):
+        self.busy = False
+        if self.closed:
+            return False
+        try:
+            future.result()
+        except Exception as exc:
+            self.owner.show_update_message("Flight Recorder action failed", str(exc))
+        self.refresh()
+        return False
+
+    def compare(self):
+        message = ("No known-good reference yet." if not self.baseline_time else
+                   "\n".join(self.changes[:100]) or "No observed changes since the reference.")
+        if len(self.changes) > 100:
+            message += f"\n… and {len(self.changes)-100} more."
+        if self.baseline_time:
+            message += "\n\nComparison uses the most recent available observations; a difference does not establish a fault."
+        dialog = Gtk.Window(title="Compare known-good", transient_for=self.window, modal=True)
+        dialog.set_default_size(650, 450)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        view = Gtk.TextView()
+        view.set_editable(False)
+        view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+        view.get_buffer().set_text(message)
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_vexpand(True)
+        scroll.set_child(view)
+        box.append(scroll)
+        done = Gtk.Button(label="Close")
+        done.connect("clicked", lambda _: dialog.close())
+        box.append(done)
+        dialog.set_child(box)
+        dialog.present()
 
 
 if __name__ == "__main__":

@@ -1,11 +1,16 @@
 """Release metadata. Add CHANGELOG notes and bump VERSION before publishing."""
-VERSION = "0.5.17"
+VERSION = "0.6.0"
 REPOSITORY = "Medfordj88/media-dock"
 RELEASE_ASSET = "media-dock-linux.zip"
 
 
 # User-facing notes shipped with every release, including offline OTA updates.
 CHANGELOG = {
+    "0.6.0": (
+        "Introduced Flight Recorder: persistent local event history for Docker, mounts, disk space, system and Compose changes.",
+        "Search and filter recorded events, mark a known-good reference and compare subsequent observations.",
+        "Background user service with local retention and explicit stop/start controls.",
+    ),
     "0.5.17": (
         "Optional browser remote access through an outbound Cloudflare Tunnel.",
         "Per-service Cloudflare Access permissions and an installable Media Dock web dashboard.",
