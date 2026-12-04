@@ -23,6 +23,14 @@ export function readCookie(header, name) {
   return matches.length === 1 ? matches[0].slice(name.length + 1) : "";
 }
 export function parseRoute(path) {
-  const match = /^\/h\/([a-f0-9]{64})\/(agent|pair|exchange|revoke|status|dashboard|launch)$/.exec(path);
+  const match = /^\/h\/([a-f0-9]{64})\/(agent|pair|exchange|revoke|status|dashboard|launch|devices|revoke-device)$/.exec(path);
   return match ? {id: match[1], action: match[2]} : null;
+}
+
+export function deviceLabel(value) {
+  if (typeof value !== "string") return "Paired device";
+  return value.replace(/[\x00-\x1f\x7f]/g,"").trim().slice(0,60) || "Paired device";
+}
+export function activeDevice(value,generation,now) {
+  return !!value && value.generation===generation && value.expires>now;
 }

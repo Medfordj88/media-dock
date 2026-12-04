@@ -101,3 +101,29 @@ origins must never be reassigned to another host without clearing site data.
 This preview does not yet solve automatic per-host origin allocation for
 a public multi-user release. Do not merge or publish OTA before live testing,
 security review and a scalable isolation design.
+
+
+## Desktop pairing preview
+
+No accounts or additional database. Run the application from the development
+checkout (not the installed stable application) after updating the portal
+Worker with deploy-native.sh. Stop any manually running relay agent before
+enabling the background service. Install python3-websocket and qrencode
+if not already present. From the repository root:
+
+    /usr/bin/python3 media_dock.py
+
+Open Settings > Remote access — pair devices. Choose local applications,
+optionally enable the single-host native Radarr/Sonarr preview, and select
+Enable / Apply. The opt-in systemd user service starts at login (before
+login requires separately enabled user lingering). Pair device generates a
+five-minute single-use QR code. Refresh lists active paired devices; revoke
+one device or all devices. Existing anonymous pairs appear as Paired device.
+Device authorization tokens are hashed in Durable Object storage; the owner
+key remains in the private local configuration. Disabling stops the agent
+without deleting paired devices. Closing the settings dialog does not stop it.
+The service uses this checkout until the release packaging is redesigned.
+Do not delete or relocate the checkout while enabled. The stable installed
+app and OTA archive are unchanged. For testing, revoke a device and verify
+both portal and native app requests fail. Native origins are still dedicated
+to the developer's single host; other hosts can share read-only status.

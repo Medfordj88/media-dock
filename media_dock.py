@@ -1152,7 +1152,14 @@ class MediaDock:
         bridge.connect("clicked", open_bridge)
         main.append(bridge)
 
-        remote = Gtk.Button(label="Configure browser remote access")
+        if (Path(__file__).resolve().parent / "relay" / "desktop.py").is_file():
+            pairing = Gtk.Button(label="Remote access — pair devices")
+            def open_pairing(_):
+                dialog.close()
+                self.edit_relay_pairing()
+            pairing.connect("clicked", open_pairing)
+            main.append(pairing)
+        remote = Gtk.Button(label="Advanced: Cloudflare Tunnel")
         def open_remote(_):
             dialog.close()
             self.edit_remote_access()
@@ -1196,6 +1203,142 @@ class MediaDock:
 
         save.connect("clicked", do_save)
         dialog.present()
+
+    def edit_relay_pairing(self):
+        # Development branch preview only. Stable OTA packaging is unchanged.
+        from relay import desktop as relay
+        dialog, main = self.create_dialog("Remote access",
+            "Pair a phone or computer using a private, one-time link. No account or domain needed.", width=560)
+        status = label("Checking relay service…", "form-help")
+        status.set_wrap(True)
+        main.append(status)
+        choices = []
+        current = {}
+        try:
+            current = relay.agent.load()
+        except (OSError, ValueError):
+            pass
+        previously = {tuple(s) for s in current.get("services", [])}
+        main.append(label("Share application status", "section-title"))
+        scroll = Gtk.ScrolledWindow(min_content_height=110, max_content_height=190, propagate_natural_height=True)
+        apps = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        scroll.set_child(apps)
+        for name, port in relay.local_services(self.config):
+            check = Gtk.CheckButton(label=name)
+            check.set_active((name,port) in previously if current else False)
+            apps.append(check)
+            choices.append((name,port,check))
+        main.append(scroll)
+        native = {}
+        main.append(label("Native dashboards (experimental; this server only)", "section-title"))
+        for app in ("radarr","sonarr"):
+            check = Gtk.CheckButton(label="Allow " + app.capitalize() + " web interface")
+            check.set_active(app in current.get("native", []))
+            native[app] = check
+            main.append(check)
+        name = self.add_field(main, "New device name", "Phone")
+        qr = Gtk.Picture()
+        qr.set_size_request(180,180)
+        qr.set_visible(False)
+        main.append(qr)
+        link = Gtk.Entry(editable=False)
+        link.set_visibility(False)
+        link.set_visible(False)
+        main.append(link)
+        copy_button = Gtk.Button(label="Copy private pairing link")
+        copy_button.set_visible(False)
+        main.append(copy_button)
+        copy_button.connect("clicked", lambda _: Gdk.Display.get_default().get_clipboard().set(link.get_text()))
+        main.append(label("Paired devices", "section-title"))
+        device_scroll = Gtk.ScrolledWindow(min_content_height=90, max_content_height=180, propagate_natural_height=True)
+        device_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
+        device_scroll.set_child(device_box)
+        main.append(device_scroll)
+        buttons = Gtk.Box(spacing=6)
+        main.append(buttons)
+        controls = []
+        closed = [False]
+        busy = [False]
+        def close_dialog(*_):
+            closed[0] = True
+            return False
+        dialog.connect("close-request", close_dialog)
+        def set_busy(value):
+            busy[0] = value
+            for button in controls:
+                button.set_sensitive(not value)
+        def execute(fn, done):
+            if busy[0]:
+                return
+            set_busy(True)
+            def finish(f):
+                if closed[0]:
+                    return False
+                set_busy(False)
+                try:
+                    done(f.result())
+                except Exception:
+                    # Avoid displaying request URLs, tokens or process output.
+                    status.set_text("Operation failed. Check relay service, native login and required dependencies.")
+                return False
+            self.executor.submit(fn).add_done_callback(lambda f: GLib.idle_add(finish,f))
+        def show_devices(items):
+            child = device_box.get_first_child()
+            while child:
+                following = child.get_next_sibling()
+                device_box.remove(child)
+                child = following
+            if not items:
+                device_box.append(label("No paired devices", "form-help"))
+            for device in items:
+                row = Gtk.Box(spacing=6)
+                title = label(device["name"], "form-help")
+                title.set_hexpand(True)
+                row.append(title)
+                button = Gtk.Button(label="Revoke")
+                row.append(button)
+                button.connect("clicked", lambda _, key=device["id"]: execute(
+                    lambda: (relay.revoke(key), relay.devices())[1], show_devices))
+                device_box.append(row)
+        def refresh_result(value):
+            running, items = value
+            status.set_text("Remote access enabled (agent running)" if running else "Remote access disabled (agent stopped)")
+            show_devices(items)
+        def query():
+            running = relay.active()
+            return running, relay.devices() if relay.agent.CONFIG.exists() else []
+        def refresh(_=None):
+            execute(query, refresh_result)
+        def enable(_):
+            selected = [(n,p) for n,p,c in choices if c.get_active()]
+            allowed = [app for app,c in native.items() if c.get_active()]
+            execute(lambda: (relay.enable(selected,allowed),query())[1],refresh_result)
+        def disable(_):
+            execute(lambda: (relay.disable(),query())[1],refresh_result)
+        def pair_device(_):
+            device_name = name.get_text().strip() or "Phone"
+            def show_pair(value):
+                url,png = value
+                link.set_text(url)
+                link.set_visible(True)
+                copy_button.set_visible(True)
+                if png:
+                    qr.set_paintable(Gdk.Texture.new_from_bytes(GLib.Bytes.new(png)))
+                    qr.set_visible(True)
+                status.set_text("Scan the QR code or copy the private link. Expires in 5 minutes; refresh after pairing.")
+            execute(lambda: relay.pair(device_name),show_pair)
+        for title,callback in (("Enable / Apply",enable),("Disable",disable),
+                               ("Pair device",pair_device),("Refresh",refresh)):
+            b=Gtk.Button(label=title)
+            b.connect("clicked",callback)
+            buttons.append(b)
+            controls.append(b)
+        revoke=Gtk.Button(label="Revoke all devices")
+        revoke.connect("clicked",lambda _:execute(lambda:(relay.revoke_all(),relay.devices())[1],show_devices))
+        main.append(revoke)
+        controls.append(revoke)
+        dialog.present()
+        refresh()
 
     def edit_remote_access(self):
         dialog, main = self.create_dialog(

@@ -1,6 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { appOrigins, nativeFetch, makeGrant, acceptResponse } from "./native.mjs";
-import { TOKEN, PAIR_TTL, SESSION_TTL, STALE, randomToken, digest, sanitizeSnapshot, readCookie, parseRoute } from "./protocol.mjs";
+import { TOKEN, PAIR_TTL, SESSION_TTL, STALE, randomToken, digest, sanitizeSnapshot, readCookie, parseRoute, deviceLabel, activeDevice } from "./protocol.mjs";
 
 const headers = {"Cache-Control":"no-store", "X-Content-Type-Options":"nosniff",
   "Referrer-Policy":"no-referrer", "X-Frame-Options":"DENY"};
@@ -36,7 +36,7 @@ export class Host extends DurableObject {
     const {id, action} = route;
     const store = this.ctx.storage;
     const method = request.method;
-    if (["agent","pair","revoke"].includes(action)) {
+    if (["agent","pair","revoke","devices","revoke-device"].includes(action)) {
       const token = (request.headers.get("Authorization") || "").replace(/^Bearer /, "");
       if (!TOKEN.test(token) || await digest(token) !== id) return denied();
       if (action === "agent" && method === "GET") {
@@ -48,8 +48,27 @@ export class Host extends DurableObject {
       }
       if (action === "pair" && method === "POST") {
         const token = randomToken();
-        await store.put("pair", {hash:await digest(token), expires:Date.now()+PAIR_TTL});
+        const name=deviceLabel(await smallText(request));
+        await store.put("pair", {hash:await digest(token), expires:Date.now()+PAIR_TTL, name});
         return json({url:url.origin+"/h/"+id+"/dashboard#"+token});
+      }
+      if (action === "devices" && method === "POST") {
+        const devices=await store.transaction(async tx=>{
+          const generation=await tx.get("generation")||"initial", now=Date.now();
+          const out=[];
+          for(const [key,value] of await tx.list({prefix:"device:"})){
+            if(activeDevice(value,generation,now))out.push({id:key.slice(7),name:deviceLabel(value.name),created:value.created||null,expires:value.expires});
+            else await tx.delete(key);
+          }
+          return out;
+        });
+        return json({devices});
+      }
+      if (action === "revoke-device" && method === "POST") {
+        const device=await smallText(request);
+        if(!TOKEN.test(device))return json({error:"Invalid device"},400);
+        await store.delete("device:"+device);
+        return json({ok:true});
       }
       if (action === "revoke" && method === "POST") {
         // A single generation invalidates all outstanding device cookies and pairing links.
@@ -79,7 +98,7 @@ export class Host extends DurableObject {
         }
         if (active >= 16) return false;
         await tx.delete("pair");
-        await tx.put("device:"+sessionHash, {generation, expires:Date.now()+SESSION_TTL});
+        await tx.put("device:"+sessionHash, {generation, name:deviceLabel(pair.name), created:Date.now(), expires:Date.now()+SESSION_TTL});
         return true;
       });
       return accepted ? json({ok:true},200,{"Set-Cookie":cookie(id,session)}) : denied();
@@ -125,6 +144,14 @@ export class Host extends DurableObject {
   webSocketError(ws) { ws.close(1011,"Connection error"); }
 }
 
+async function smallText(request) {
+  if(!request.body)return "";
+  const reader=request.body.getReader();let size=0;const chunks=[];
+  while(true){const {done,value}=await reader.read();if(done)break;size+=value.length;if(size>256){await reader.cancel();return "";}chunks.push(value);}
+  const bytes=new Uint8Array(size);let offset=0;
+  for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.length;}
+  return new TextDecoder().decode(bytes);
+}
 function dashboard(id) {
   const nonce = randomToken();
   const html = '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +

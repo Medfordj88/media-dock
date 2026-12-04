@@ -13,9 +13,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: node --test relay/protocol.test.mjs relay/native.test.mjs
+      - run: node --test relay/protocol.test.mjs relay/native.test.mjs relay/devices.test.mjs
       - run: node --check relay/app-worker.mjs
       - run: cd relay && python3 -m unittest test_native_agent -v
       - run: bash -n relay/deploy-native.sh
       - run: node --check relay/worker.mjs
       - run: python3 -m py_compile relay/agent.py
+      - run: python3 -m unittest relay.test_desktop -v
+      - run: python3 -m py_compile media_dock.py relay/desktop.py

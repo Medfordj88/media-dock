@@ -12,7 +12,10 @@ import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
 from threading import BoundedSemaphore
-from native_agent import proxy, login_required, PORTS
+try:
+    from .native_agent import proxy, login_required, PORTS
+except ImportError:
+    from native_agent import proxy, login_required, PORTS
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
@@ -48,14 +51,14 @@ def load():
         raise ValueError("Relay credentials must be a private file (mode 0600)")
     return json.loads(CONFIG.read_text())
 
-def request(settings, action):
+def request(settings, action, body=""):
     # Do not follow redirects: never send the owner credential to another origin.
     from urllib.request import build_opener, HTTPRedirectHandler
     class NoRedirect(HTTPRedirectHandler):
         def redirect_request(self, *args, **kwargs):
             return None
     endpoint = settings["origin"] + "/h/" + host_id(settings["secret"]) + "/" + action
-    req = Request(endpoint, data=b"", headers={"User-Agent": "MediaDock-Relay/0.6.0", "Authorization": "Bearer " + settings["secret"]})
+    req = Request(endpoint, data=body.encode("utf-8"), headers={"User-Agent": "MediaDock-Relay/0.6.0", "Authorization": "Bearer " + settings["secret"]})
     with build_opener(NoRedirect()).open(req, timeout=15) as result:
         return json.load(result)
 
@@ -134,8 +137,12 @@ def main():
     init = sub.add_parser("init")
     init.add_argument("origin")
     init.add_argument("services", nargs="+")
-    for command in ("pair", "revoke", "host-id"):
+    for command in ("revoke", "host-id", "devices", "run-configured"):
         sub.add_parser(command)
+    pair = sub.add_parser("pair")
+    pair.add_argument("--name", default="Paired device")
+    revoke = sub.add_parser("revoke-device")
+    revoke.add_argument("device")
     runner = sub.add_parser("run")
     runner.add_argument("--native", nargs="+", choices=sorted(PORTS), default=[])
     args = parser.parse_args()
@@ -150,10 +157,17 @@ def main():
     settings = load()
     if args.command == "run":
         run(settings, args.native)
+    elif args.command == "run-configured":
+        run(settings, settings.get("native", []))
+    elif args.command == "devices":
+        print(json.dumps(request(settings, "devices")))
+    elif args.command == "revoke-device":
+        request(settings, "revoke-device", args.device)
+        print("Device revoked")
     elif args.command == "host-id":
         print(host_id(settings["secret"]))
     elif args.command == "pair":
-        url = request(settings, "pair")["url"]
+        url = request(settings, "pair", args.name)["url"]
         print(url)
         # qrencode is optional; the link can also be opened manually.
         try:
