@@ -1,4 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
+import { appOrigins, nativeFetch, makeGrant, acceptResponse } from "./native.mjs";
 import { TOKEN, PAIR_TTL, SESSION_TTL, STALE, randomToken, digest, sanitizeSnapshot, readCookie, parseRoute } from "./protocol.mjs";
 
 const headers = {"Cache-Control":"no-store", "X-Content-Type-Options":"nosniff",
@@ -23,9 +24,13 @@ export class Host extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
     this.ctx = ctx;
+    this.env = env;
+    this.pending = new Map();
   }
   async fetch(request) {
     const url = new URL(request.url);
+    // Internal routes are reachable only via a bound app Worker, not the public router.
+    if (url.hostname === "md-internal.invalid") return nativeFetch(this, request);
     const route = parseRoute(url.pathname);
     if (!route) return json({error:"Not found"},404);
     const {id, action} = route;
@@ -80,27 +85,37 @@ export class Host extends DurableObject {
       return accepted ? json({ok:true},200,{"Set-Cookie":cookie(id,session)}) : denied();
     }
     if (action === "dashboard" && method === "GET") return dashboard(id);
-    if (action === "status" && method === "GET") {
+    if ((action === "status" && method === "GET") || (action === "launch" && method === "POST")) {
       const token = readCookie(request.headers.get("Cookie"), cookieName(id));
       if (!TOKEN.test(token)) return denied();
       const key = "device:"+await digest(token);
       const authorized = await store.transaction(async tx => {
         const session = await tx.get(key);
         const generation = await tx.get("generation") || "initial";
-        return session && session.generation === generation && session.expires > Date.now();
+        return session && session.generation === generation && session.expires > Date.now() ? session : null;
       });
       if (!authorized) return denied();
+      const apps = appOrigins(this.env, id);
+      if (action === "launch") {
+        if (request.headers.get("Origin") !== url.origin) return denied();
+        const app = await request.text();
+        if (!Object.hasOwn(apps, app)) return denied();
+        return makeGrant(this, app, apps[app], key, authorized);
+      }
       const snapshot = await store.get("snapshot");
       const online = !!snapshot && Date.now()-snapshot.time < STALE &&
         this.ctx.getWebSockets().some(s => s.readyState === 1);
-      return json({online, services:online ? snapshot.services : []});
+      return json({online, services:online ? snapshot.services.map(s => ({...s, open: Object.hasOwn(apps, s.name.toLowerCase())})) : []});
     }
     return json({error:"Not found"},404);
   }
   async webSocketMessage(ws, message) {
     try {
-      if (typeof message !== "string" || message.length > 16384) throw new Error("Invalid message");
-      const services = sanitizeSnapshot(JSON.parse(message));
+      if (typeof message !== "string" || message.length > 7500000) throw new Error("Invalid message");
+      const value = JSON.parse(message);
+      if (value && value.type === "http-result") { acceptResponse(this, ws, value); return; }
+      if (message.length > 16384) throw new Error("Invalid snapshot");
+      const services = sanitizeSnapshot(value);
       await this.ctx.storage.put("snapshot", {time:Date.now(), services});
     } catch {
       ws.close(1008,"Invalid snapshot");
@@ -116,7 +131,7 @@ function dashboard(id) {
     '<title>Media Dock</title><style>body{background:#151821;color:#e8eaf0;font:18px system-ui;margin:24px;max-width:650px}li{padding:14px;margin:8px 0;background:#242a36;border-radius:9px}ul{padding:0;list-style:none}</style>' +
     '<h1>Media Dock</h1><p id="state">Connecting…</p><ul id="services"></ul><script nonce="'+nonce+'">' +
     'const base="/h/'+id+'/";const state=document.getElementById("state"),list=document.getElementById("services");' +
-    'async function refresh(){try{const r=await fetch(base+"status",{cache:"no-store"});list.replaceChildren();if(r.status===401){state.textContent="Pair this device from Media Dock.";return;}if(!r.ok)throw Error();const x=await r.json();state.textContent=x.online?"Home server connected":"Home server offline";for(const s of x.services){const li=document.createElement("li");li.textContent=s.name+" — "+(s.reachable?"Reachable":"Offline");list.append(li);}}catch{state.textContent="Relay unavailable";list.replaceChildren();}}' +
+    'async function refresh(){try{const r=await fetch(base+"status",{cache:"no-store"});list.replaceChildren();if(r.status===401){state.textContent="Pair this device from Media Dock.";return;}if(!r.ok)throw Error();const x=await r.json();state.textContent=x.online?"Home server connected":"Home server offline";for(const s of x.services){const li=document.createElement("li");li.textContent=s.name+" — "+(s.reachable?"Reachable":"Offline");if(s.open&&s.reachable){const b=document.createElement("button");b.textContent="Open";b.style.marginLeft="12px";b.onclick=async()=>{try{const r=await fetch(base+"launch",{method:"POST",body:s.name.toLowerCase()});if(!r.ok)throw Error();location.assign((await r.json()).url);}catch{state.textContent="Unable to open application";}};li.append(b);}list.append(li);}}catch{state.textContent="Relay unavailable";list.replaceChildren();}}' +
     'async function start(){const token=location.hash.slice(1);if(token){history.replaceState(null,"",location.pathname);try{const r=await fetch(base+"exchange",{method:"POST",body:token});if(!r.ok){state.textContent="Pairing expired or already used.";return;}}catch{state.textContent="Pairing unavailable.";return;}}await refresh();setInterval(refresh,15000);}start();</script></html>';
   return new Response(html,{headers:{...headers,"Content-Type":"text/html; charset=utf-8",
     "Content-Security-Policy":"default-src 'none'; script-src 'nonce-"+nonce+"'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"}});

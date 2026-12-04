@@ -23,6 +23,6 @@ export function readCookie(header, name) {
   return matches.length === 1 ? matches[0].slice(name.length + 1) : "";
 }
 export function parseRoute(path) {
-  const match = /^\/h\/([a-f0-9]{64})\/(agent|pair|exchange|revoke|status|dashboard)$/.exec(path);
+  const match = /^\/h\/([a-f0-9]{64})\/(agent|pair|exchange|revoke|status|dashboard|launch)$/.exec(path);
   return match ? {id: match[1], action: match[2]} : null;
 }

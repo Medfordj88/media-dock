@@ -1,0 +1,79 @@
+"""Bounded HTTP forwarding to two explicitly selected loopback applications."""
+import base64
+import http.client
+import re
+from urllib.parse import urlsplit, unquote
+
+PORTS = {"radarr": 7878, "sonarr": 8989}
+METHODS = {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"}
+HEADERS = {"accept", "accept-language", "content-type", "authorization", "x-api-key",
+           "x-requested-with", "x-csrf-token", "x-xsrf-token", "requestverificationtoken",
+           "cookie", "range", "if-none-match", "if-modified-since"}
+MAX_BODY = 5 * 1024 * 1024
+
+def safe_path(path):
+    if not isinstance(path, str) or len(path) > 8192 or not path.startswith("/") or path.startswith("//"):
+        return False
+    raw = path.split("?", 1)[0]
+    decoded = unquote(raw)
+    return not (any(c in path for c in "\r\n\\#") or any(c in decoded for c in "\r\n\\\x00")
+                or decoded.startswith(("//", "/_md/")) or any(c in (".", "..") for c in decoded.split("/"))
+                or re.search(r"%(2f|5c|2e|25)", raw, re.I))
+
+def login_required(port):
+    """Fail closed if a loopback browser can open the root without authenticating."""
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=4)
+    try:
+        conn.request("GET", "/", headers={"Accept": "text/html"})
+        res = conn.getresponse()
+        location = urlsplit(res.getheader("Location", ""))
+        local = not location.netloc or (location.hostname in ("127.0.0.1", "localhost") and location.port == port)
+        return res.status == 401 or (res.status in (301, 302, 303, 307, 308) and local
+                                     and location.path.lower().rstrip("/") == "/login")
+    except (OSError, ValueError, http.client.HTTPException):
+        return False
+    finally:
+        conn.close()
+
+def result(status, message=b""):
+    return {"status": status, "headers": [["Content-Type", "text/plain; charset=utf-8"]],
+            "body": base64.b64encode(message).decode("ascii")}
+
+def proxy(message, allowed, origin):
+    app = message.get("app")
+    if app not in allowed or app not in PORTS:
+        return result(403, b"Native application not enabled on host")
+    port = PORTS[app]
+    expected = origin.replace("media-dock-relay.", "media-dock-" + app + ".", 1)
+    if message.get("origin") != expected or not safe_path(message.get("path")) or message.get("method") not in METHODS:
+        return result(403, b"Invalid application request")
+    # Enforce the native login requirement, not just initial opt-in.
+    if not login_required(port):
+        return result(403, b"Enable native application authentication (including local connections)")
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=12)
+    try:
+        data = base64.b64decode(message.get("body", ""), validate=True)
+        if len(data) > 1024 * 1024:
+            return result(413, b"Request too large")
+        headers = {}
+        for key, value in message.get("headers", {}).items():
+            if key.lower() in HEADERS and isinstance(value, str) and "\r" not in value and "\n" not in value:
+                if key.lower() == "cookie":
+                    value = "; ".join(c.strip() for c in value.split(";") if not c.strip().lower().startswith("__host-md-"))
+                headers[key.lower()] = value
+        headers["Accept-Encoding"] = "identity"
+        headers["X-Forwarded-Proto"] = "https"
+        headers["X-Forwarded-Host"] = urlsplit(expected).netloc
+        conn.request(message["method"], message["path"], body=data or None, headers=headers)
+        response = conn.getresponse()
+        if response.getheader("Content-Encoding", "identity").lower() not in ("", "identity"):
+            return result(502, b"Compressed upstream response not supported")
+        content = response.read(MAX_BODY + 1)
+        if len(content) > MAX_BODY:
+            return result(502, b"Application response too large")
+        return {"status": response.status, "headers": response.getheaders(),
+                "body": base64.b64encode(content).decode("ascii")}
+    except (OSError, ValueError, TypeError, AttributeError, http.client.HTTPException):
+        return result(502, b"Local application request failed")
+    finally:
+        conn.close()

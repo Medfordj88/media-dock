@@ -1,6 +1,6 @@
 # Experimental domainless relay (not a release)
 
-This first development milestone intentionally exposes **only** explicitly selected
+The original development milestone exposed **only** explicitly selected
 local TCP-port reachability, not native dashboards, Docker controls or file access.
 It does not change the installed Media Dock or the Cloudflare Tunnel implementation.
 
@@ -53,3 +53,51 @@ WebSockets and native authentication. Do not expose all apps on a single
 untrusted origin and do not add arbitrary URL forwarding. Add local settings,
 systemd integration and per-device management after the transport is validated.
 Do not publish OTA or merge this experimental branch before those gates pass.
+
+
+## Native dashboard preview (single-host development only)
+
+The portal now optionally launches Radarr and Sonarr at separate workers.dev
+origins. These two Worker names are dedicated to **one** host ID, not a shared
+multi-tenant service. The public portal still accepts status-only hosts. No
+native application is enabled on the desktop unless explicitly requested.
+The existing paired portal device authorizes a one-use app grant. Every app
+request validates the underlying device session and generation; all-device
+revocation covers both apps. Each application must require its own native
+login even for loopback requests. The agent checks this on every request.
+
+Before deployment, in each local application use Settings > General > Security
+to require authentication for all connections (do not disable authentication
+for local addresses). A root response of 401 or a redirect to /login is the
+current supported login check; an unexpected response fails closed.
+
+From the relay directory:
+
+    node --test protocol.test.mjs native.test.mjs
+    node --check worker.mjs
+    node --check app-worker.mjs
+    /usr/bin/python3 -m unittest test_native_agent -v
+    /usr/bin/python3 -m py_compile agent.py native_agent.py
+
+Stop the older foreground agent, then deploy with your existing Workers
+subdomain (not a purchased domain):
+
+    bash deploy-native.sh mediadock
+    /usr/bin/python3 agent.py run --native radarr sonarr
+
+Refresh the already paired dashboard. Open each card and authenticate with the
+application's own account. Return via browser Back or the saved portal URL.
+The new app domains may need certificate provisioning. To stop all native
+forwarding, stop the agent or restart it without --native. To revoke all
+sessions use agent.py revoke. Redeploying the portal without its native vars
+also disables app grants and app forwarding.
+
+Limitations: HTTP forwarding only (no app WebSocket upgrade, streaming or
+large transfers); SignalR fallback and native login behavior require live
+testing. Request bodies limited to 1 MiB, responses to 5 MiB. This is not a
+read-only interface: the authenticated user may perform native app actions.
+The relay can see traffic; it is not end-to-end encrypted. Dedicated app
+origins must never be reassigned to another host without clearing site data.
+This preview does not yet solve automatic per-host origin allocation for
+a public multi-user release. Do not merge or publish OTA before live testing,
+security review and a scalable isolation design.

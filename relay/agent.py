@@ -1,4 +1,4 @@
-"""Opt-in, read-only relay prototype. No inbound listener or remote commands."""
+"""Opt-in relay prototype. Only explicitly selected native loopback apps can be proxied."""
 import argparse
 import hashlib
 import json
@@ -10,6 +10,9 @@ import ssl
 import stat
 import subprocess
 import time
+from concurrent.futures import ThreadPoolExecutor
+from threading import BoundedSemaphore
+from native_agent import proxy, login_required, PORTS
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
@@ -52,7 +55,7 @@ def request(settings, action):
         def redirect_request(self, *args, **kwargs):
             return None
     endpoint = settings["origin"] + "/h/" + host_id(settings["secret"]) + "/" + action
-    req = Request(endpoint, data=b"", headers={"Authorization": "Bearer " + settings["secret"]})
+    req = Request(endpoint, data=b"", headers={"User-Agent": "MediaDock-Relay/0.6.0", "Authorization": "Bearer " + settings["secret"]})
     with build_opener(NoRedirect()).open(req, timeout=15) as result:
         return json.load(result)
 
@@ -67,19 +70,35 @@ def snapshot(services):
         output.append({"name": name, "reachable": reachable})
     return output
 
-def run(settings):
+def run(settings, native=()):
     import websocket
     origin = settings["origin"]
     endpoint = "wss://" + urlsplit(origin).netloc + "/h/" + host_id(settings["secret"]) + "/agent"
+    allowed = set(native)
+    configured = {(name.lower(), port) for name, port in settings["services"]}
+    for app in allowed:
+        if (app, PORTS[app]) not in configured or not login_required(PORTS[app]):
+            raise SystemExit(f"{app}: native login must be required on loopback before proxying")
+    pool = ThreadPoolExecutor(max_workers=8)
+    slots = BoundedSemaphore(16)
+    def forward(connection, message):
+        try:
+            answer = proxy(message, allowed, origin)
+            connection.send(json.dumps({"type":"http-result","id":message["id"],**answer}))
+        except Exception:
+            pass  # Never print request data, credentials or cookies.
+        finally:
+            slots.release()
     delay = 1
     while True:
         ws = None
         try:
             ws = websocket.create_connection(endpoint,
-                header={"Authorization": "Bearer " + settings["secret"]},
+                header={"User-Agent": "MediaDock-Relay/0.6.0", "Authorization": "Bearer " + settings["secret"]},
                 timeout=15, sslopt={"cert_reqs": ssl.CERT_REQUIRED},
                 redirect_limit=0, enable_multithread=True)
-            # Read control frames and detect closed connections; no remote messages are acted on.
+            print("Relay connected", flush=True)
+            # Receive only bounded HTTP requests for explicitly enabled applications.
             ws.settimeout(1)
             next_send = 0
             while True:
@@ -89,9 +108,16 @@ def run(settings):
                     next_send = now + 45
                     delay = 1
                 try:
-                    opcode, _ = ws.recv_data(control_frame=True)
+                    opcode, payload = ws.recv_data(control_frame=True)
                     if opcode == websocket.ABNF.OPCODE_CLOSE:
                         raise ConnectionError("Relay closed")
+                    if opcode == websocket.ABNF.OPCODE_TEXT and len(payload) <= 1500000:
+                        try:
+                            message = json.loads(payload)
+                            if isinstance(message, dict) and message.get("type") == "http" and isinstance(message.get("id"), str) and slots.acquire(False):
+                                pool.submit(forward, ws, message)
+                        except (ValueError, TypeError):
+                            pass
                 except websocket.WebSocketTimeoutException:
                     pass
         except (OSError, websocket.WebSocketException, ConnectionError):
@@ -108,8 +134,10 @@ def main():
     init = sub.add_parser("init")
     init.add_argument("origin")
     init.add_argument("services", nargs="+")
-    for command in ("pair", "revoke", "run"):
+    for command in ("pair", "revoke", "host-id"):
         sub.add_parser(command)
+    runner = sub.add_parser("run")
+    runner.add_argument("--native", nargs="+", choices=sorted(PORTS), default=[])
     args = parser.parse_args()
     if args.command == "init":
         services = [parse_service(s) for s in args.services]
@@ -121,7 +149,9 @@ def main():
         return
     settings = load()
     if args.command == "run":
-        run(settings)
+        run(settings, args.native)
+    elif args.command == "host-id":
+        print(host_id(settings["secret"]))
     elif args.command == "pair":
         url = request(settings, "pair")["url"]
         print(url)
