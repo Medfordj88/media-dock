@@ -65,6 +65,9 @@ button.media-action label { color: #ffffff; }
 button.media-action:hover { background: #41628b; border-color: #98b7d9; }
 button.media-action:focus-visible { outline: 2px solid #a4c7ff; outline-offset: 2px; }
 menubutton.dashboard-menu > button { min-height: 34px; min-width: 36px; padding: 4px; border-radius: 9px; background: #27364c; border: 1px solid #415470; color: #f5f7fc; box-shadow: none; }
+button.remote-shortcut { min-height: 34px; min-width: 36px; padding: 4px 9px; border-radius: 9px; background: #27364c; border: 1px solid #415470; color: #f5f7fc; box-shadow: none; }
+button.remote-shortcut:hover { background: #3b526e; }
+button.remote-shortcut:focus-visible { outline: 2px solid #a4c7ff; outline-offset: 2px; }
 menubutton.dashboard-menu > button:hover, menubutton.dashboard-menu > button:checked { background: #3b526e; }
 menubutton.dashboard-menu > button:focus-visible { outline: 2px solid #a4c7ff; outline-offset: 2px; }
 popover.media-menu > contents { background: #1d293b; color: #f5f7fc; border: 1px solid #4d607e; border-radius: 12px; padding: 6px; }
@@ -237,6 +240,7 @@ class MediaDock:
 
         menu_action("Add a launcher", self.edit_service)
         menu_action("Settings", self.edit_server)
+        menu_action("Remote access", self.open_remote_menu)
         menu_action("Refresh services", self.refresh_statuses)
         menu_action("Discover apps", lambda: self.scan_dashboard_apps(manual=True))
         menu_box.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
@@ -274,6 +278,12 @@ class MediaDock:
         text.append(subtitle)
         intro.append(text)
 
+        remote_shortcut = Gtk.Button(icon_name="network-workgroup-symbolic")
+        remote_shortcut.add_css_class("remote-shortcut")
+        remote_shortcut.set_tooltip_text("Remote access — pair devices and manage connections")
+        remote_shortcut.set_valign(Gtk.Align.CENTER)
+        remote_shortcut.connect("clicked", lambda _: self.open_remote_menu())
+        intro.append(remote_shortcut)
         self.status_summary = label("Checking services…", "pill")
         self.status_summary.set_halign(Gtk.Align.END)
         intro.append(self.status_summary)
@@ -1152,20 +1162,6 @@ class MediaDock:
         bridge.connect("clicked", open_bridge)
         main.append(bridge)
 
-        if (Path(__file__).resolve().parent / "relay" / "desktop.py").is_file():
-            pairing = Gtk.Button(label="Remote access — pair devices")
-            def open_pairing(_):
-                dialog.close()
-                self.edit_relay_pairing()
-            pairing.connect("clicked", open_pairing)
-            main.append(pairing)
-        remote = Gtk.Button(label="Advanced: Cloudflare Tunnel")
-        def open_remote(_):
-            dialog.close()
-            self.edit_remote_access()
-        remote.connect("clicked", open_remote)
-        main.append(remote)
-
         error = label("", "error-text")
         error.set_visible(False)
         main.append(error)
@@ -1203,6 +1199,13 @@ class MediaDock:
 
         save.connect("clicked", do_save)
         dialog.present()
+
+    def open_remote_menu(self):
+        # Stable packages retain the advanced tunnel UI until the relay is bundled.
+        if (Path(__file__).resolve().parent / "relay" / "desktop.py").is_file():
+            self.edit_relay_pairing()
+        else:
+            self.edit_remote_access()
 
     def edit_relay_pairing(self):
         # Development branch preview only. Stable OTA packaging is unchanged.
@@ -1337,6 +1340,14 @@ class MediaDock:
         revoke.connect("clicked",lambda _:execute(lambda:(relay.revoke_all(),relay.devices())[1],show_devices))
         main.append(revoke)
         controls.append(revoke)
+        advanced = Gtk.Expander(label="Advanced")
+        tunnel = Gtk.Button(label="Configure Cloudflare Tunnel")
+        def open_tunnel(_):
+            dialog.close()
+            self.edit_remote_access()
+        tunnel.connect("clicked", open_tunnel)
+        advanced.set_child(tunnel)
+        main.append(advanced)
         dialog.present()
         refresh()
 

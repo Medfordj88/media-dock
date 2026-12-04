@@ -113,7 +113,7 @@ if not already present. From the repository root:
 
     /usr/bin/python3 media_dock.py
 
-Open Settings > Remote access — pair devices. Choose local applications,
+Click the network shortcut immediately left of the reachable counter, or choose Remote access in the hamburger menu. Choose local applications,
 optionally enable the single-host native Radarr/Sonarr preview, and select
 Enable / Apply. The opt-in systemd user service starts at login (before
 login requires separately enabled user lingering). Pair device generates a
