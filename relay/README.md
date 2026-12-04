@@ -149,3 +149,7 @@ against actual installations. Plex streaming, downloads, uploads beyond the
 existing size limits, external login redirects, and application WebSockets
 are not supported. A successful probe is a preliminary check, not a complete
 security audit. Do not expose native dashboards that have local auth bypasses.
+
+Offline or unverified apps do not prevent the agent from starting. The agent
+rechecks login eligibility in its status snapshots and again before forwarding;
+selecting an app is not enough to expose it until those checks succeed.

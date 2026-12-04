@@ -76,10 +76,13 @@ export async function nativeFetch(host, request) {
   const origins=appOrigins(host.env,id);
   if (!Object.hasOwn(origins,app)) return error(403,"Native access disabled");
   const store=host.ctx.storage;
-  const snapshot=await store.get("snapshot");
-  if(!snapshot || Date.now()-snapshot.time>=STALE ||
-     !host.ctx.getWebSockets().some(s=>s.readyState===1))return error(503,"Home server offline");
-  if(!canLaunch(snapshot,origins,app))return error(403,"Native application not enabled on host");
+  async function availability() {
+    const snapshot=await store.get("snapshot");
+    if(!snapshot || Date.now()-snapshot.time>=STALE ||
+       !host.ctx.getWebSockets().some(s=>s.readyState===1))return error(503,"Home server offline");
+    if(!canLaunch(snapshot,origins,app))return error(403,"Native application not enabled on host");
+    return null;
+  }
   if (u.pathname==="/exchange" && request.method==="POST") {
     const token=await request.text();
     if (!TOKEN.test(token)) return error(401,"Invalid grant");
@@ -98,6 +101,8 @@ export async function nativeFetch(host, request) {
       return true;
     });
     if(!ok) return error(401,"Grant expired");
+    const unavailable=await availability();
+    if(unavailable)return unavailable;
     return new Response("OK",{headers:{...responseHeaders,"Set-Cookie":APP_COOKIE+"="+session+"; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=2592000"}});
   }
   if (u.pathname!=="/request" || request.method!=="POST") return error(404,"Not found");
@@ -105,6 +110,8 @@ export async function nativeFetch(host, request) {
   if(!TOKEN.test(session)) return error(401,"Open this app from Media Dock");
   const key="app:"+app+":"+await digest(session);
   if(!await store.transaction(async tx=>validDevice(tx,await tx.get(key)))) return error(401,"Open this app from Media Dock");
+  const unavailable=await availability();
+  if(unavailable)return unavailable;
   const raw=await request.json();
   if(!raw || !METHODS.has(raw.method)||!safePath(raw.path)||typeof raw.body!=="string"||raw.body.length>1400000) return error(400,"Invalid request");
   const ws=host.ctx.getWebSockets().find(s=>s.readyState===1);

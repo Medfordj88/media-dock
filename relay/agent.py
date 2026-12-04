@@ -86,8 +86,8 @@ def run(settings, native=()):
     allowed = set(native)
     configured = {(name.lower(), port) for name, port in settings["services"]}
     for app in allowed:
-        if (app, PORTS[app]) not in configured or not login_required(PORTS[app], app):
-            raise SystemExit(f"{app}: native login must be required on loopback before proxying")
+        if app not in PORTS or (app, PORTS[app]) not in configured:
+            raise SystemExit(f"{app}: native application does not match the selected local service")
     pool = ThreadPoolExecutor(max_workers=8)
     slots = BoundedSemaphore(16)
     def forward(connection, message):

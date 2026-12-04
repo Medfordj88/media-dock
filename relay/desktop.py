@@ -61,8 +61,8 @@ def enable(services,native):
         raise ValueError("Select at least one local application")
     configured = {(n.lower(),p) for n,p in services}
     for app in native:
-        if app not in PORTS or (app,PORTS[app]) not in configured or not login_required(PORTS[app], app):
-            raise ValueError(f"{app}: native login must be required even on loopback")
+        if app not in PORTS or (app,PORTS[app]) not in configured:
+            raise ValueError(f"{app}: native application does not match the selected local service")
     settings=settings_for(services,native)
     save(settings)
     # Development preview uses the current checkout, never changes the stable install.
