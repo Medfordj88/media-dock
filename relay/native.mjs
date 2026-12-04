@@ -131,6 +131,9 @@ export function upstreamResponse(result, origin, port, path, method) {
   try{
     if(!Number.isInteger(result.status)||result.status<200||result.status>599||!Array.isArray(result.headers)||typeof result.body!=="string"||result.body.length>7100000)throw Error();
     const h=new Headers(responseHeaders);
+    // no-referrer causes browsers to send Origin: null on native form POSTs.
+    // Keep same-origin metadata while suppressing cross-origin referrers.
+    h.set("Referrer-Policy","same-origin");
     for(const pair of result.headers){
       if(!Array.isArray(pair)||pair.length!==2)continue;
       const [name,value]=pair,n=String(name).toLowerCase();

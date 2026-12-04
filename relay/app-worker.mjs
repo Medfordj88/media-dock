@@ -23,7 +23,8 @@ export default {async fetch(request,env){
     let body;try{body=await limitedBody(request);}catch{return error(413,"Request too large");}
     return stub.fetch("https://md-internal.invalid/exchange",{method:"POST",redirect:"manual",headers:internal,body});
   }
-  if(!safeBrowserRequest(request)||!safePath(u.pathname+u.search))return error(403,"Request blocked");
+  if(!safeBrowserRequest(request))return error(403,"Request blocked: browser origin or method");
+  if(!safePath(u.pathname+u.search))return error(403,"Request blocked: application path");
   if(request.headers.get("Service-Worker")==="script"||request.headers.get("Sec-Fetch-Dest")==="serviceworker")return error(403,"Service workers disabled");
   const session=readCookie(request.headers.get("Cookie"),APP_COOKIE);
   if(!TOKEN.test(session))return error(401,"Open this application from Media Dock");

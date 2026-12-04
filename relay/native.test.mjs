@@ -44,3 +44,11 @@ test("native login redirects point to the public application origin",()=>{
  assert.equal(r.status,302);
  assert.equal(r.headers.get("Location"),"https://app.example/login?returnUrl=%2F");
 });
+
+test("native forms retain same-origin metadata without allowing null or cross-site origins",()=>{
+ const origin="https://app.example";
+ const response=upstreamResponse({status:200,headers:[["Content-Type","text/html"]],body:""},origin,7878,"/login","GET");
+ assert.equal(response.headers.get("Referrer-Policy"),"same-origin");
+ for(const value of ["null","https://evil.example"])assert.equal(safeBrowserRequest(new Request(origin+"/login",{method:"POST",headers:{Origin:value,"Sec-Fetch-Site":"same-origin"}})),false);
+ assert.equal(safeBrowserRequest(new Request(origin+"/login",{method:"POST",headers:{Origin:origin,"Sec-Fetch-Site":"same-origin"}})),true);
+});
