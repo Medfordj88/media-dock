@@ -31,7 +31,7 @@ except (ImportError, ValueError) as exc:
         f"Details: {exc}"
     )
 
-from config import combine_shortcuts, discover_volumes, validate_folder_path, sample_service_io, discover_dashboard_apps
+from config import combine_shortcuts, discover_volumes, validate_folder_path, sample_service_io, discover_dashboard_apps, docker_excluded
 from version import VERSION, changes_between
 
 from config import (
@@ -2104,6 +2104,8 @@ class DockerUpdatePanel:
             if info.returncode == 0:
                 for item in json.loads(info.stdout):
                     labels = item.get("Config", {}).get("Labels") or {}
+                    if docker_excluded(labels):
+                        continue
                     stack = labels.get("com.docker.compose.project", "")
                     name = labels.get("com.docker.compose.service", "")
                     if not stack or not name:
@@ -2113,7 +2115,7 @@ class DockerUpdatePanel:
                     containers[f"{stack}/{name}"] = health or state.get("Status", "unknown")
 
         services = set(containers)
-        # Discover all Compose-managed containers, not machine-specific projects.
+        # Discover Compose-managed workloads except those explicitly opted out.
         return timer, service, containers, sorted(services)
 
     def refresh_status(self):
