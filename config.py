@@ -497,6 +497,11 @@ def _discovery_web(port):
     return None
 
 
+def docker_excluded(labels):
+    """Explicit opt-out for unrelated workloads, including manual discovery."""
+    return str((labels or {}).get("mediadock.ignore", "")).strip().lower() in ("true", "1", "yes")
+
+
 def discovery_candidates(config, containers, probe=_discovery_web, include_ignored=False):
     """Propose launchers without modifying configuration or Docker."""
     if not _discovery_local(config):
@@ -512,6 +517,8 @@ def discovery_candidates(config, containers, probe=_discovery_web, include_ignor
     results = []
     for item in sorted(containers, key=lambda x: x.get("Name", "")):
         labels = (item.get("Config") or {}).get("Labels") or {}
+        if docker_excluded(labels):
+            continue
         project = labels.get("com.docker.compose.project")
         service = labels.get("com.docker.compose.service")
         name = item.get("Name", "").lstrip("/")
