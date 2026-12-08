@@ -432,3 +432,21 @@ Visit the portal HTTPS URL to sign in and open an authorized app. Use
 where offered. The portal polls tunnel status after a disruption. It serves
 the portal, status and install assets only after authentication. Native
 dashboards may present their own sign-in and browser-specific behavior.
+
+
+## Wallpaper placement (development)
+
+Settings → Wallpaper widget → Wallpaper position selects the anchor, display
+and margins. The default is top-right of the rightmost connected display.
+The widget supervisor polls XRandR every two seconds and recreates only its
+own Conky process when monitor geometry or placement changes settle. A selected
+monitor that disappears temporarily falls back to the primary display and is
+selected again when available. Preferences are stored separately from the
+installed Conky template and survive app upgrades. Xorg is recommended;
+Wayland/XWayland may not expose the real desktop layout or wallpaper layer.
+Restart an already-running legacy widget once after upgrading to enable the
+supervisor:
+
+```bash
+/usr/bin/python3 ~/.local/share/media-dock/wallpaper_widget.py --restart
+```
