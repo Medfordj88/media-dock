@@ -1131,6 +1131,59 @@ class MediaDock:
         main.append(holder)
         return entry
 
+    def edit_wallpaper_position(self):
+        from wallpaper_widget import (ALIGNMENTS, placement_settings, display_monitors, save_placement)
+        settings = placement_settings()
+        dialog, main = self.create_dialog(
+            "Wallpaper position",
+            "The wallpaper automatically realigns when monitor resolution or layout changes. "
+            "Choose an anchor and display; changes apply to the running widget within a few seconds.",
+            width=490,
+        )
+        main.append(label("Position", "form-label"))
+        positions = Gtk.DropDown.new_from_strings([a.replace("_", " ").title() for a in ALIGNMENTS])
+        positions.set_selected(ALIGNMENTS.index(settings["alignment"]))
+        main.append(positions)
+        main.append(label("Display", "form-label"))
+        monitors = ["rightmost", "primary"]
+        monitors += [m["name"] for m in display_monitors() if m["name"] not in monitors]
+        if settings["monitor"] not in monitors:
+            monitors.append(settings["monitor"])
+        captions = ["Rightmost display (automatic)", "Primary display (automatic)"] + monitors[2:]
+        display = Gtk.DropDown.new_from_strings(captions)
+        display.set_selected(monitors.index(settings["monitor"]))
+        main.append(display)
+        main.append(label("Horizontal margin (pixels)", "form-label"))
+        x = Gtk.SpinButton.new_with_range(0, 1000, 1)
+        x.set_value(settings["gap_x"])
+        main.append(x)
+        main.append(label("Vertical margin (pixels)", "form-label"))
+        y = Gtk.SpinButton.new_with_range(0, 1000, 1)
+        y.set_value(settings["gap_y"])
+        main.append(y)
+        error = label("", "error-text")
+        error.set_wrap(True)
+        main.append(error)
+        buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        cancel = Gtk.Button(label="Cancel")
+        cancel.connect("clicked", lambda _: dialog.close())
+        buttons.append(cancel)
+        save = Gtk.Button(label="Save position")
+        save.add_css_class("suggested-action")
+        def apply(_):
+            try:
+                save_placement({"alignment": ALIGNMENTS[positions.get_selected()],
+                                "monitor": monitors[display.get_selected()],
+                                "gap_x": x.get_value_as_int(), "gap_y": y.get_value_as_int()})
+            except (OSError, ValueError) as exc:
+                error.set_text(str(exc))
+                return
+            dialog.close()
+        save.connect("clicked", apply)
+        buttons.append(save)
+        main.append(buttons)
+        dialog.present()
+
     def edit_server(self):
         dialog, main = self.create_dialog(
             "Settings",
@@ -1152,6 +1205,9 @@ class MediaDock:
         autostart.connect("toggled", self.toggle_wallpaper_autostart)
         main.append(autostart)
         main.append(label("This preference takes effect immediately.", "form-help"))
+        placement = Gtk.Button(label="Wallpaper position…")
+        placement.connect("clicked", lambda _: (dialog.close(), self.edit_wallpaper_position()))
+        main.append(placement)
 
         main.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
         main.append(label("ChatGPT integration", "section-title"))
