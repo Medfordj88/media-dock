@@ -1684,6 +1684,11 @@ class DockerUpdatePanel:
         self.rows = {}
         self.layer_rows = {}
         self.layer_states = {}
+        self.image_checks = {}
+        self.image_results = {}
+        self.stack_results = {}
+        self.recreated = set()
+        self.manual_result = False
         self.current_stack = ""
         self.previous_journal = ""
         self.journal_run = None
@@ -1753,6 +1758,9 @@ class DockerUpdatePanel:
         self.stage_bar.set_pulse_step(0.05)
         stage.append(self.stage_label)
         stage.append(self.elapsed_label)
+        self.summary_label = label("", "form-help")
+        self.summary_label.set_wrap(True)
+        stage.append(self.summary_label)
         stage.append(self.stage_bar)
         page.append(stage)
 
@@ -1798,7 +1806,7 @@ class DockerUpdatePanel:
         page.append(label(
             "Each image layer has one fixed progress bar. Unknown totals show activity or bytes, "
             "not an invented percentage. Details retain errors and status changes. "
-            "Updates can restart services. Back up Immich's database first.",
+            "Updated containers may restart.",
             "grid-note",
         ))
 
@@ -1974,43 +1982,106 @@ class DockerUpdatePanel:
         }
         self.stage_label.set_text(titles[stage])
 
-    def track_line(self, line):
-        lower = line.lower()
-        found_stack = re.search(r"([\w.-]+):\s+scanning services", lower)
-        if found_stack is None:
-            found_stack = re.search(r"(?:scanning|updating)\s+(?:compose\s+)?([\w.-]+)", lower)
-        if found_stack and any(key.startswith(found_stack.group(1) + "/") for key in self.rows):
-            self.current_stack = found_stack.group(1)
+    def render_update_summary(self, final=False):
+        total = len(self.image_checks)
+        checked = sum(value in ("checked", "failed") for value in self.image_checks.values())
+        changed = sum(value == "changed" for value in self.image_results.values())
+        unchanged = sum(value == "unchanged" for value in self.image_results.values())
+        failed = sum(value == "failed" for value in self.image_checks.values())
+        self.summary_label.set_text(
+            f"{checked}/{total} image checks finished" + ("" if final else " (discovered so far)") +
+            f"  ·  {changed} new images  ·  {unchanged} unchanged  ·  {failed} pull failures"
+            + (f"  ·  {len(self.recreated)} containers recreated" if final else "")
+        )
+        self.stage_bar.set_visible(total > 0)
+        self.stage_bar.set_show_text(False)
+        self.stage_bar.set_fraction(checked / total if total else 0)
 
-        if any(token in lower for token in (
-            "applying", "recreating", "created", "starting", "started",
-            "waiting for", "waiting", "health", "image update results",
-            "up -d", "deployment",
-        )):
-            self.set_stage(3)
-        elif any(token in lower for token in ("pulling", "downloading", "downloaded", "pulled")):
+    def track_line(self, line):
+        line = line.strip()
+        lower = line.lower()
+        match = re.search(r"([\w.-]+):\s+scanning services", lower)
+        if match is None:
+            match = re.search(r"(?:scanning|updating)\s+(?:compose\s+)?([\w.-]+)", lower)
+        if match:
+            self.current_stack = match.group(1)
+            self.current_stage = 1
+            self.stage_label.set_text(f"{self.current_stack} — checking images")
+        if not self.current_stack:
+            return
+        stack = self.current_stack
+        def key(name):
+            return f"{stack}/{name}"
+
+        scan = re.match(r"^Checking\s+([\w.-]+)\s+(\S+)$", line, re.I)
+        if scan:
+            k = key(scan.group(1))
+            self.image_checks.setdefault(k, "pending")
+            self.set_row(k, "Checking", None, True)
+        attempt = re.match(r"^Pulling\s+([\w.-]+)\s+\(attempt (\d+) of (\d+)\)", line, re.I)
+        if attempt:
+            k = key(attempt.group(1))
+            self.image_checks[k] = "pending"
             self.set_stage(2)
-        fraction = self.percent_of(line)
-        for key in list(self.rows):
-            stack, service = key.split("/", 1)
-            if self.current_stack and stack != self.current_stack:
-                continue
-            if not re.search(r"(?<![\w.-])" + re.escape(service) + r"(?![\w.-])", line, re.I):
-                continue
-            if "up to date" in lower or "already up to date" in lower:
-                self.set_row(key, "Up to date", 1.0)
-            elif "update downloaded" in lower or "pulled" in lower:
-                self.set_row(key, "New image downloaded", 1.0)
-            elif "error" in lower or "failed" in lower or "unhealthy" in lower:
-                self.set_row(key, "Failed")
-            elif "healthy" in lower or "started" in lower or "running" in lower:
-                self.set_row(key, "Running", 1.0)
-            elif "pull" in lower or "download" in lower:
-                self.set_row(key, "Downloading", fraction, fraction is None)
-            elif "recreat" in lower or "start" in lower or "wait" in lower:
-                self.set_row(key, "Restarting", None, True)
-            elif "checking" in lower:
-                self.set_row(key, "Checking", None, True)
+            self.set_row(k, f"Checking registry ({attempt.group(2)}/{attempt.group(3)})", None, True)
+        checked = re.match(r"^SUCCESS:\s+([\w.-]+) image check completed\.", line, re.I)
+        failed = re.match(r"^ERROR:\s+([\w.-]+) failed after retries\.", line, re.I)
+        if checked or failed:
+            k = key((checked or failed).group(1))
+            self.image_checks[k] = "checked" if checked else "failed"
+            self.set_row(k, "Image checked" if checked else "Failed", 1.0 if checked else None)
+        outcome = re.match(r"^[✓↻+!]\s+([\w.-]+)\s+(up to date|update downloaded|new or previously stopped|image unavailable)", line, re.I)
+        if outcome:
+            k = key(outcome.group(1))
+            value = outcome.group(2).lower()
+            if value == "image unavailable":
+                self.image_checks[k] = "failed"
+                self.set_row(k, "Failed")
+            else:
+                self.image_checks[k] = "checked"
+                self.image_results[k] = "unchanged" if value == "up to date" else "changed"
+                self.set_row(k, "Up to date" if value == "up to date" else "New image ready", 1.0)
+        if lower.startswith("applying changes"):
+            self.set_stage(3)
+        deployment = re.match(r"^Container\s+([\w.-]+)\s+(Recreate|Recreated|Starting|Started|Running|Waiting|Healthy|Unhealthy|Error|Failed)\b", line, re.I)
+        if deployment:
+            name, phase = deployment.groups()
+            k = key(name)
+            if k in self.rows:
+                phase = phase.lower()
+                if phase == "recreated":
+                    self.recreated.add(k)
+                if phase in ("unhealthy", "error", "failed"):
+                    self.set_row(k, "Failed")
+                elif phase in ("healthy", "running", "started"):
+                    # Preserve image outcome separately from container readiness.
+                    result = self.image_results.get(k)
+                    self.set_row(k, {"changed": "New image · running", "unchanged": "Unchanged · running"}.get(result, "Running"), 1.0)
+                else:
+                    self.set_row(k, phase.capitalize(), None, True)
+        success = re.match(r"^SUCCESS:\s+([\w.-]+) is running\.", line, re.I)
+        failure = re.match(r"^ERROR:\s+(?:Pull failed for\s+([\w.-]+)|([\w.-]+) failed to start or become healthy|Cannot load\s+([\w.-]+) configuration)", line, re.I)
+        if success:
+            self.stack_results[success.group(1)] = "success"
+        elif failure:
+            self.stack_results[next(v for v in failure.groups() if v)] = "failed"
+        self.render_update_summary()
+
+    def finalize_rows(self):
+        for k, result in self.image_results.items():
+            stack = k.split("/", 1)[0]
+            if self.stack_results.get(stack) == "success":
+                self.set_row(k, "Updated" if result == "changed" else "Up to date", 1.0)
+            elif self.stack_results.get(stack) == "failed":
+                self.set_row(k, "Stack failed · image " + ("downloaded" if result == "changed" else "unchanged"))
+            else:
+                self.set_row(k, "Image checked · deployment unconfirmed")
+        for k, value in self.image_checks.items():
+            if value == "failed":
+                self.set_row(k, "Failed")
+            elif k not in self.image_results:
+                self.set_row(k, "Image checked · result unavailable" if value == "checked" else "Not completed")
+        self.render_update_summary(final=True)
 
     def consume_text(self, text):
         self.partial += self.ANSI.sub("", text).replace("\r", "\n")
@@ -2052,6 +2123,7 @@ class DockerUpdatePanel:
         if code is None:
             return True
         self.running = False
+        self.manual_result = True
         self.process = None
         self.update_btn.set_sensitive(True)
         self.cancel_btn.set_visible(False)
@@ -2083,6 +2155,7 @@ class DockerUpdatePanel:
             self.state_label.set_text("Update failed — review log")
             self.stage_bar.set_fraction(0.0)
             self.append_log(f"Update failed with exit code {code}.")
+        self.finalize_rows()
         self.refresh_status()
         return False
 
@@ -2112,6 +2185,12 @@ class DockerUpdatePanel:
         self.process = proc
         self.master_fd = master
         self.running = True
+        self.manual_result = False
+        self.image_checks.clear()
+        self.image_results.clear()
+        self.stack_results.clear()
+        self.recreated.clear()
+        self.summary_label.set_text("Checking configured services…")
         self.clear_layers()
         for status, bar in self.rows.values():
             status.set_text("Waiting")
@@ -2333,7 +2412,7 @@ class DockerUpdatePanel:
             "Last scheduled run: " + last_run + " · " + service.get("Result", "unknown")
         )
         self.weekly_running = service.get("ActiveState") == "activating"
-        if not self.running:
+        if not self.running and not self.manual_result:
             self.state_label.set_text(
                 "Weekly update currently running" if self.weekly_running else
                 "Updater ready" if self.SCRIPT.exists() else "Updater script not installed"
@@ -2345,7 +2424,7 @@ class DockerUpdatePanel:
         )
         for key in names:
             self.add_row(key)
-            if not self.running and not self.weekly_running:
+            if not self.running and not self.weekly_running and not self.manual_result:
                 state = containers.get(key, "not running")
                 status, bar = self.rows[key]
                 status.set_text(state.capitalize())
@@ -2383,12 +2462,21 @@ class DockerUpdatePanel:
         if markers:
             marker = lines[markers[-1]]
             if marker != self.journal_run:
-                self.clear_layers()
-                self.current_stage = 1
+                if not self.manual_result:
+                    self.clear_layers()
+                    self.image_checks.clear()
+                    self.image_results.clear()
+                    self.stack_results.clear()
+                    self.recreated.clear()
+                    self.current_stage = 1
                 self.journal_run = marker
             lines = lines[markers[-1]:]
         for line in lines:
-            self.route_update_line(line)
+            if self.manual_result:
+                if self.layer_progress(line) is None:
+                    self.append_log(line)
+            else:
+                self.route_update_line(line)
         return False
 
     def tick(self):
