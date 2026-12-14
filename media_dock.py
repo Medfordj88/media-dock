@@ -1210,6 +1210,12 @@ class MediaDock:
         main.append(placement)
 
         main.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
+        main.append(label("Docker updates", "section-title"))
+        confirm_docker = Gtk.CheckButton(label="Confirm before manual container updates")
+        confirm_docker.set_active(self.config.get("confirm_docker_updates", True) is not False)
+        main.append(confirm_docker)
+
+        main.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
         main.append(label("ChatGPT integration", "section-title"))
         bridge = Gtk.Button(label="Configure ChatGPT / Seerr bridge")
         def open_bridge(_):
@@ -1238,6 +1244,7 @@ class MediaDock:
                     validate_service_url(service["url"], host)
                 updated = copy.deepcopy(self.config)
                 updated["server_host"] = host
+                updated["confirm_docker_updates"] = confirm_docker.get_active()
                 for entry, key in ((vpn_entry, "vpn_container"), (torrent_entry, "torrent_container")):
                     value = entry.get_text().strip()
                     if not value or any(ch in value for ch in ("/", "\\", " ", "\n")):
@@ -2218,29 +2225,48 @@ class DockerUpdatePanel:
         self.stop_process_group(signal.SIGTERM)
 
     def confirm_update(self, _button):
-        if self.running:
+        if self.running or self.closed:
             return
-        dialog = Gtk.Window(title="Confirm Docker update", transient_for=self.window, modal=True)
-        dialog.set_default_size(480, -1)
-        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        if self.owner.config.get("confirm_docker_updates", True) is False:
+            self.start_update()
+            return
+        dialog = Gtk.Window(title="Docker updates", transient_for=self.window, modal=True)
+        dialog.set_default_size(400, -1)
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         body.add_css_class("dialog-bg")
         dialog.set_child(body)
-        body.append(label("Update configured Docker Compose projects?", "form-heading"))
-        message = label(
-            "This runs your installed Docker updater script, which may pull images and "
-            "restart its configured Compose projects. An upgrade can migrate or damage "
-            "application data. Confirm you have tested backups of all important databases first.",
-            "form-help",
-        )
+        body.append(label("Check for and install container updates?", "form-heading"))
+        message = label("Updated containers may restart briefly.", "form-help")
         message.set_wrap(True)
         body.append(message)
+        skip = Gtk.CheckButton(label="Don't ask again")
+        body.append(skip)
+        error = label("", "error-text")
+        error.set_wrap(True)
+        error.set_visible(False)
+        body.append(error)
         buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         buttons.set_halign(Gtk.Align.END)
         cancel = Gtk.Button(label="Cancel")
         cancel.connect("clicked", lambda _: dialog.close())
         proceed = Gtk.Button(label="Update now")
-        proceed.add_css_class("suggested-action")
-        proceed.connect("clicked", lambda _: (dialog.close(), self.start_update()))
+        proceed.add_css_class("media-action")
+
+        def apply(_):
+            if skip.get_active():
+                updated = copy.deepcopy(self.owner.config)
+                updated["confirm_docker_updates"] = False
+                try:
+                    save_config(updated)
+                except (OSError, ValueError) as exc:
+                    error.set_text("Could not save preference: " + str(exc))
+                    error.set_visible(True)
+                    return
+                self.owner.config = updated
+            dialog.close()
+            self.start_update()
+
+        proceed.connect("clicked", apply)
         buttons.append(cancel)
         buttons.append(proceed)
         body.append(buttons)
