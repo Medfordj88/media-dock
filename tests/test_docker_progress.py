@@ -10,7 +10,7 @@ def load_parser():
     tree = ast.parse(source.read_text(encoding="utf-8"))
     panel = next(node for node in tree.body if isinstance(node, ast.ClassDef)
                  and node.name == "DockerUpdatePanel")
-    names = {"percent_of", "layer_progress", "route_update_line"}
+    names = {"percent_of", "layer_progress", "route_update_line", "track_line", "finalize_rows", "render_update_summary"}
     panel.body = [node for node in panel.body
                   if (isinstance(node, ast.FunctionDef) and node.name in names)
                   or (isinstance(node, ast.Assign) and any(
@@ -57,6 +57,67 @@ class DockerProgressTests(unittest.TestCase):
         self.assertEqual(len(updates), 100)
         self.assertEqual(len({row[0] for row in updates}), 1)
         self.assertEqual(logs, ["ERROR: Pull failed for media-stack", "SUCCESS: immich is running."])
+
+
+    def test_sequential_pull_summary_and_stack_failure(self):
+        panel = Panel()
+        panel.current_stack = ""
+        panel.rows = {"media-stack/sonarr": None, "media-stack/radarr": None}
+        panel.image_checks = {}
+        panel.image_results = {}
+        panel.stack_results = {}
+        panel.recreated = set()
+        labels = {}
+        panel.set_row = lambda key, label, *args: labels.update({key: label})
+        panel.set_stage = lambda stage: None
+        panel.stage_label = type("Label", (), {"set_text": lambda self, text: None})()
+        panel.render_update_summary = lambda final=False: None
+        for line in (
+            "━━━ media-stack: scanning services ━━━",
+            "Checking sonarr lscr.io/linuxserver/sonarr:latest",
+            "Checking radarr lscr.io/linuxserver/radarr:latest",
+            "Pulling sonarr (attempt 1 of 2)",
+            "SUCCESS: sonarr image check completed.",
+            "✓ sonarr up to date",
+            "Pulling radarr (attempt 1 of 2)",
+            "ERROR: radarr failed after retries.",
+            "ERROR: Pull failed for media-stack; skipping restart.",
+        ):
+            panel.track_line(line)
+        panel.finalize_rows()
+        self.assertEqual(panel.image_checks, {"media-stack/sonarr": "checked", "media-stack/radarr": "failed"})
+        self.assertEqual(panel.stack_results, {"media-stack": "failed"})
+        self.assertEqual(labels["media-stack/radarr"], "Failed")
+        self.assertIn("Stack failed", labels["media-stack/sonarr"])
+        self.assertEqual(panel.image_results, {"media-stack/sonarr": "unchanged"})
+
+    def test_successful_deployment_retains_image_outcome(self):
+        panel = Panel()
+        panel.current_stack = ""
+        panel.rows = {"media-stack/sonarr": None}
+        panel.image_checks = {}
+        panel.image_results = {}
+        panel.stack_results = {}
+        panel.recreated = set()
+        labels = {}
+        panel.set_row = lambda key, label, *args: labels.update({key: label})
+        panel.set_stage = lambda stage: None
+        panel.stage_label = type("Label", (), {"set_text": lambda self, text: None})()
+        panel.render_update_summary = lambda final=False: None
+        for line in (
+            "━━━ media-stack: scanning services ━━━",
+            "Checking sonarr lscr.io/linuxserver/sonarr:latest",
+            "SUCCESS: sonarr image check completed.",
+            "↻ sonarr update downloaded",
+            "Applying changes (1 new/changed images)...",
+            "Container sonarr Recreated",
+            "Container sonarr Healthy",
+            "SUCCESS: media-stack is running.",
+        ):
+            panel.track_line(line)
+        panel.finalize_rows()
+        self.assertEqual(labels["media-stack/sonarr"], "Updated")
+        self.assertEqual(panel.recreated, {"media-stack/sonarr"})
 
 
 if __name__ == "__main__":
