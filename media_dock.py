@@ -1679,6 +1679,7 @@ class DockerUpdatePanel:
         self.layer_states = {}
         self.current_stack = ""
         self.previous_journal = ""
+        self.journal_run = None
         self.last_log_line = ""
         self.last_refresh = 0.0
         self.last_journal_refresh = 0.0
@@ -1870,8 +1871,8 @@ class DockerUpdatePanel:
             return int(match.group(1)) / 100
         match = DockerUpdatePanel.BYTES.search(text)
         if match:
-            scale = {"B": 1, "KB": 1024, "MB": 1024**2,
-                     "GB": 1024**3, "TB": 1024**4}
+            scale = {"B": 1, "KB": 1000, "MB": 1000**2,
+                     "GB": 1000**3, "TB": 1000**4}
             done = float(match.group(1)) * scale[match.group(2).upper()]
             total = float(match.group(3)) * scale[match.group(4).upper()]
             if total > 0:
@@ -1886,7 +1887,7 @@ class DockerUpdatePanel:
             r"(Pulling fs layer|Download(?:ing| complete)|Extract(?:ing|ion complete)|"
             r"Pull complete|Already exists|Waiting|Verifying Checksum|"
             r"Retrying in(?: \d+ seconds?)?)\b(.*)$", line, re.I)
-        if not match or re.search(r"\b(?:error|failed|denied|fatal|timeout)\b", line, re.I):
+        if not match or re.search(r"\b(?:error|failed|denied|fatal|timeout|warning)\b", line, re.I):
             return None
         layer, phase, detail = match.groups()
         # Remove textual progress bars, retain Docker's bytes or percentages.
@@ -1993,10 +1994,10 @@ class DockerUpdatePanel:
                 self.set_row(key, "Up to date", 1.0)
             elif "update downloaded" in lower or "pulled" in lower:
                 self.set_row(key, "New image downloaded", 1.0)
+            elif "error" in lower or "failed" in lower or "unhealthy" in lower:
+                self.set_row(key, "Failed")
             elif "healthy" in lower or "started" in lower or "running" in lower:
                 self.set_row(key, "Running", 1.0)
-            elif "error" in lower or "failed" in lower:
-                self.set_row(key, "Failed")
             elif "pull" in lower or "download" in lower:
                 self.set_row(key, "Downloading", fraction, fraction is None)
             elif "recreat" in lower or "start" in lower or "wait" in lower:
@@ -2068,6 +2069,7 @@ class DockerUpdatePanel:
             self.stage_label.set_text("Update completed successfully")
             self.state_label.set_text("Update finished")
             self.stage_bar.set_fraction(1.0)
+            self.stage_bar.set_visible(True)
             self.append_log("Finished successfully. Refreshing container health…")
         else:
             self.stage_label.set_text(f"Update finished with errors (exit {code})")
@@ -2106,6 +2108,7 @@ class DockerUpdatePanel:
         self.clear_layers()
         for status, bar in self.rows.values():
             status.set_text("Waiting")
+            bar.set_show_text(False)
             bar.set_fraction(0)
             bar.set_visible(True)
         self.current_stack = ""
@@ -2123,6 +2126,7 @@ class DockerUpdatePanel:
         self.state_label.set_text("Updating containers…")
         self.stage_label.set_text("Stage 1 / 3 — checking registries")
         self.stage_bar.set_fraction(0)
+        self.stage_bar.set_visible(False)
         self.append_log("=== Manual Docker update started ===")
         self.pty_watch_id = GLib.io_add_watch(master, GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR, self.read_pty)
         GLib.timeout_add(350, self.pulse)
@@ -2133,7 +2137,6 @@ class DockerUpdatePanel:
             return False
         # Do not present a moving indicator as evidence of progress on a stalled task.
         if self.last_output_at is not None and time.monotonic() - self.last_output_at < 90:
-            self.stage_bar.pulse()
             for key, (phase, fraction) in self.layer_states.items():
                 if fraction is None and phase in ("downloading", "extracting", "verifying checksum"):
                     self.layer_rows[key][1].pulse()
@@ -2349,7 +2352,16 @@ class DockerUpdatePanel:
         self.log_buffer.set_text("")
         self.last_log_line = ""
         self.current_stack = ""
-        for line in contents.splitlines()[-180:]:
+        lines = contents.splitlines()[-180:]
+        markers = [i for i, line in enumerate(lines) if "========== DOCKER UPDATE:" in line]
+        if markers:
+            marker = lines[markers[-1]]
+            if marker != self.journal_run:
+                self.clear_layers()
+                self.current_stage = 1
+                self.journal_run = marker
+            lines = lines[markers[-1]:]
+        for line in lines:
             self.route_update_line(line)
         return False
 
