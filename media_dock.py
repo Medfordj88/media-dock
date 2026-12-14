@@ -1675,6 +1675,8 @@ class DockerUpdatePanel:
         self.decoder = codecs.getincrementaldecoder("utf-8")("replace")
         self.partial = ""
         self.rows = {}
+        self.layer_rows = {}
+        self.layer_states = {}
         self.current_stack = ""
         self.previous_journal = ""
         self.last_log_line = ""
@@ -1756,8 +1758,21 @@ class DockerUpdatePanel:
         services_scroll.set_child(self.services_box)
         page.append(services_scroll)
 
-        expander = Gtk.Expander(label="Live output / update history")
-        expander.set_expanded(True)
+        self.layers_heading = label("Image layers — live download / extraction", "section-title")
+        page.append(self.layers_heading)
+        self.layers_scroll = Gtk.ScrolledWindow()
+        self.layers_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self.layers_scroll.set_min_content_height(150)
+        self.layers_scroll.set_max_content_height(240)
+        self.layers_scroll.set_propagate_natural_height(True)
+        self.layers_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.layers_scroll.set_child(self.layers_box)
+        page.append(self.layers_scroll)
+        self.layers_heading.set_visible(False)
+        self.layers_scroll.set_visible(False)
+
+        expander = Gtk.Expander(label="Details / update history")
+        expander.set_expanded(False)
         log_scroll = Gtk.ScrolledWindow()
         log_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
         log_scroll.set_min_content_height(175)
@@ -1773,8 +1788,8 @@ class DockerUpdatePanel:
         expander.set_child(log_scroll)
         page.append(expander)
         page.append(label(
-            "Bars use Docker's actual percentages when available; a moving bar means "
-            "the operation is active but Docker hasn't reported a measurable total. "
+            "Each image layer has one fixed progress bar. Unknown totals show activity or bytes, "
+            "not an invented percentage. Details retain errors and status changes. "
             "Updates can restart services. Back up Immich's database first.",
             "grid-note",
         ))
@@ -1838,9 +1853,15 @@ class DockerUpdatePanel:
         if fraction is not None:
             bar.set_visible(True)
             bar.set_fraction(max(0.0, min(1.0, fraction)))
+            bar.set_show_text(True)
+            bar.set_text(f"{fraction:.0%}")
         elif pulse:
             bar.set_visible(True)
+            bar.set_show_text(False)
             bar.pulse()
+        elif text == "Failed":
+            bar.set_show_text(False)
+            bar.set_fraction(0)
 
     @staticmethod
     def percent_of(text):
@@ -1857,6 +1878,83 @@ class DockerUpdatePanel:
                 return min(1.0, done / total)
         return None
 
+    @classmethod
+    def layer_progress(cls, line):
+        """Return (layer id, phase, amount, fraction), or None for ordinary logs."""
+        match = re.match(
+            r"^\s*(?:sha256:)?([0-9a-f]{12,64})\s+"
+            r"(Pulling fs layer|Download(?:ing| complete)|Extract(?:ing|ion complete)|"
+            r"Pull complete|Already exists|Waiting|Verifying Checksum|"
+            r"Retrying in(?: \d+ seconds?)?)\b(.*)$", line, re.I)
+        if not match or re.search(r"\b(?:error|failed|denied|fatal|timeout)\b", line, re.I):
+            return None
+        layer, phase, detail = match.groups()
+        # Remove textual progress bars, retain Docker's bytes or percentages.
+        amount = re.sub(r"\[[=> .-]*\]", "", detail).strip()
+        fraction = cls.percent_of(amount)
+        if phase.lower() in ("download complete", "extraction complete", "pull complete", "already exists"):
+            fraction = 1.0
+        return layer.lower(), phase, amount, fraction
+
+    def clear_layers(self):
+        while (child := self.layers_box.get_first_child()) is not None:
+            self.layers_box.remove(child)
+        self.layer_rows.clear()
+        self.layer_states.clear()
+        self.layers_heading.set_visible(False)
+        self.layers_scroll.set_visible(False)
+
+    def show_layer(self, progress):
+        layer, phase, amount, fraction = progress
+        # Compose plain output provides layer IDs but does not reliably identify
+        # their owning service. Do not assign shared layers to guessed containers.
+        key = (self.current_stack, layer)
+        if key not in self.layer_rows:
+            block = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            name = label((self.current_stack + " / " if self.current_stack else "") + layer[:12], "docker-update-name")
+            name.set_hexpand(True)
+            status = label("", "form-help", 1.0)
+            row.append(name)
+            row.append(status)
+            bar = Gtk.ProgressBar()
+            bar.set_pulse_step(.05)
+            block.append(row)
+            block.append(bar)
+            self.layers_box.append(block)
+            self.layer_rows[key] = (status, bar)
+        status, bar = self.layer_rows[key]
+        status.set_text(phase + (" · " + amount if amount else ""))
+        bar.set_show_text(fraction is not None)
+        if fraction is not None:
+            bar.set_fraction(fraction)
+            bar.set_text(f"{fraction:.0%}")
+        else:
+            if self.layer_states.get(key) != (phase.lower(), None):
+                bar.set_fraction(0)
+            if phase.lower() in ("downloading", "extracting", "verifying checksum"):
+                bar.pulse()
+        self.layer_states[key] = (phase.lower(), fraction)
+        self.layers_heading.set_visible(True)
+        self.layers_scroll.set_visible(True)
+        if phase.lower() not in ("waiting", "already exists"):
+            self.set_stage(2)
+
+    def route_update_line(self, line):
+        # Preserve failures before considering any routine progress filtering.
+        progress = self.layer_progress(line)
+        if progress is not None:
+            self.show_layer(progress)
+            return
+        self.track_line(line)
+        # Service progress belongs in its existing bar; log meaningful changes,
+        # not every byte counter or repeated percentage.
+        if not re.search(r"\b(?:error|failed|denied|fatal|timeout|warning)\b", line, re.I):
+            if re.search(r"\b(?:Downloading|Extracting|Pulling)\b", line, re.I):
+                if self.percent_of(line) is not None or re.search(r"\d+(?:\.\d+)?\s*[KMGT]?B\b", line, re.I):
+                    return
+        self.append_log(line)
+
     def set_stage(self, stage):
         if stage <= self.current_stage:
             return
@@ -1870,7 +1968,9 @@ class DockerUpdatePanel:
 
     def track_line(self, line):
         lower = line.lower()
-        found_stack = re.search(r"(?:scanning|updating)\s+(?:compose\s+)?([\w.-]+)", lower)
+        found_stack = re.search(r"([\w.-]+):\s+scanning services", lower)
+        if found_stack is None:
+            found_stack = re.search(r"(?:scanning|updating)\s+(?:compose\s+)?([\w.-]+)", lower)
         if found_stack and any(key.startswith(found_stack.group(1) + "/") for key in self.rows):
             self.current_stack = found_stack.group(1)
 
@@ -1911,8 +2011,7 @@ class DockerUpdatePanel:
         for line in chunks:
             clean = "".join(ch for ch in line if ch.isprintable() or ch == "\t").strip()
             if clean:
-                self.track_line(clean)
-                self.append_log(clean)
+                self.route_update_line(clean)
 
     def read_pty(self, fd, _condition):
         try:
@@ -1926,8 +2025,7 @@ class DockerUpdatePanel:
             self.consume_text(self.decoder.decode(data))
             return True
         if self.partial.strip():
-            self.track_line(self.partial.strip())
-            self.append_log(self.partial.strip())
+            self.route_update_line(self.partial.strip())
             self.partial = ""
         try:
             os.close(fd)
@@ -2005,7 +2103,13 @@ class DockerUpdatePanel:
         self.process = proc
         self.master_fd = master
         self.running = True
+        self.clear_layers()
+        for status, bar in self.rows.values():
+            status.set_text("Waiting")
+            bar.set_fraction(0)
+            bar.set_visible(True)
         self.current_stack = ""
+        self.decoder = codecs.getincrementaldecoder("utf-8")("replace")
         self.partial = ""
         self.last_log_line = ""
         self.current_stage = 1
@@ -2030,6 +2134,9 @@ class DockerUpdatePanel:
         # Do not present a moving indicator as evidence of progress on a stalled task.
         if self.last_output_at is not None and time.monotonic() - self.last_output_at < 90:
             self.stage_bar.pulse()
+            for key, (phase, fraction) in self.layer_states.items():
+                if fraction is None and phase in ("downloading", "extracting", "verifying checksum"):
+                    self.layer_rows[key][1].pulse()
         return True
 
     def watch_update(self):
@@ -2243,8 +2350,7 @@ class DockerUpdatePanel:
         self.last_log_line = ""
         self.current_stack = ""
         for line in contents.splitlines()[-180:]:
-            self.track_line(line)
-            self.append_log(line)
+            self.route_update_line(line)
         return False
 
     def tick(self):
