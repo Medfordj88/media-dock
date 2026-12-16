@@ -986,7 +986,7 @@ class MediaDock:
             # minimum width or wrap a unit onto a separate line.
             metric.set_ellipsize(Pango.EllipsizeMode.END)
             metric.set_width_chars(0)
-            metric.set_max_width_chars(20)
+            metric.set_max_width_chars(32)
             metrics.append(metric)
         self.io_widgets[sid] = (network, disk)
         self.set_service_io_labels(sid)
@@ -1015,6 +1015,14 @@ class MediaDock:
         card.append(footer)
         return card
 
+    @staticmethod
+    def compact_io_text(value):
+        """Format live card metrics compactly while keeping full units in tooltips."""
+        text = value.replace("Net shared:", "Net*:", 1) if value.startswith("Net shared:") else value
+        for long_unit, short_unit in ((" KiB/s", " K/s"), (" MiB/s", " M/s"), (" GiB/s", " G/s")):
+            text = text.replace(long_unit, short_unit)
+        return text.replace("  ", " ")
+
     def set_service_io_labels(self, sid):
         widgets = self.io_widgets.get(sid)
         if not widgets:
@@ -1022,10 +1030,9 @@ class MediaDock:
         network, disk, tooltip = self.io_values.get(
             sid, ("Net: —", "Disk: —", "Waiting for two Docker samples."))
         for widget, value in zip(widgets, (network, disk)):
-            # Keep the shared-network indicator compact; the full explanation
-            # and unabridged rate remain available on hover.
-            display = value.replace("Net shared:", "Net*:", 1) if value.startswith("Net shared:") else value
-            widget.set_text(display)
+            # Keep the shared-network indicator and units compact on the card;
+            # the full explanation and unabridged rate remain available on hover.
+            widget.set_text(self.compact_io_text(value))
             widget.set_tooltip_text(value + "\n" + tooltip)
 
     def refresh_service_io(self):

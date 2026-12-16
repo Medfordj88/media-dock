@@ -1,7 +1,24 @@
+import ast
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from config import io_counters, io_rates, io_format_rate, sample_service_io
+
+
+def load_compact_io_helper():
+    source = Path(__file__).resolve().parents[1] / "media_dock.py"
+    tree = ast.parse(source.read_text(encoding="utf-8"))
+    dock = next(node for node in tree.body if isinstance(node, ast.ClassDef)
+                and node.name == "MediaDock")
+    dock.body = [node for node in dock.body
+                 if isinstance(node, ast.FunctionDef) and node.name == "compact_io_text"]
+    env = {}
+    exec(compile(ast.Module(body=[dock], type_ignores=[]), str(source), "exec"), env)
+    return env["MediaDock"].compact_io_text
+
+
+compact_io_text = load_compact_io_helper()
 
 
 class ServiceIOTests(unittest.TestCase):
@@ -43,6 +60,21 @@ class ServiceIOTests(unittest.TestCase):
         self.assertIn("4.0 KiB/s", result["qbittorrent"][1])
         self.assertEqual(result["remote"][0], "Net: —")
         self.assertEqual(len(baseline), 2)
+
+    def test_compact_card_io_text(self):
+        self.assertEqual(compact_io_text("Net: —"), "Net: —")
+        self.assertEqual(
+            compact_io_text("Net shared: ↓ 1.9 KiB/s  ↑ 2.0 KiB/s"),
+            "Net*: ↓ 1.9 K/s ↑ 2.0 K/s",
+        )
+        self.assertEqual(
+            compact_io_text("Net: ↓ 947 B/s  ↑ 3.4 KiB/s"),
+            "Net: ↓ 947 B/s ↑ 3.4 K/s",
+        )
+        self.assertEqual(
+            compact_io_text("Disk: R 12.4 MiB/s  W 1.2 GiB/s"),
+            "Disk: R 12.4 M/s W 1.2 G/s",
+        )
 
 
 if __name__ == "__main__":
