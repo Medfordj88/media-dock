@@ -1,0 +1,30 @@
+name: Media Dock handoff
+on:
+  push:
+    branches: ['**']
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  documentation:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Review handoff freshness
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          for file in AGENTS.md HANDOFF.md ROADMAP.md; do test -s "$file" || exit 1; done
+          if [[ "$BASE" =~ ^0+$ ]] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            echo "::notice::No prior revision available for comparison."
+            exit 0
+          fi
+          git diff --name-only "$BASE" "$HEAD_SHA" > "$RUNNER_TEMP/changed"
+          if grep -qvE '\.md$|^\.github/' "$RUNNER_TEMP/changed"; then
+            grep -qx HANDOFF.md "$RUNNER_TEMP/changed" || echo "::warning::Update HANDOFF.md with changes, checks and next steps."
+            grep -qx ROADMAP.md "$RUNNER_TEMP/changed" || echo "::notice::Review ROADMAP.md for any change in scope or status."
+          fi
